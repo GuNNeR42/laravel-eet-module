@@ -2,6 +2,27 @@
 
 ## [Unreleased](https://github.com/gunner42/laravel-eet-module/compare/v1.0.1...main)
 
+## [v2.0.0](https://github.com/gunner42/laravel-eet-module/compare/v1.0.1...v2.0.0) - unreleased
+
+### Breaking
+
+- `Eet::resubmit()` and `Actions\ResubmitSale::handle()` throw the new `SaleLocked` exception (`int $saleId`) when another attempt holds the sale lock, instead of returning the sale unchanged (#6). A returned unchanged sale now only means there was nothing to send. The resubmission job and `eet:resubmit` without `--sale` still skip a locked sale silently; `eet:resubmit --sale` lists it as skipped without affecting the exit code.
+
+### Added
+
+- `Sale::isLocked()` reports whether an attempt holds the sale lock right now, without taking it (#6).
+- `Sale::isReopenable()` tells whether a rejected sale can be reopened without `force`, and `Sale::rejectingAttempt()` returns the attempt that rejected it (#7).
+- `eet_sales.deadline_at` (`occurredAt` + 48 h) and `deadline_warned_at` columns, the `Sale::query()->overdue()` and `->deadlineWithin(int $hours)` scopes, and the `SaleDeadlineApproaching` event, fired once per sale when the new `overdue.warn_before_hours` config key (default `null` = off, 1–47) is set (#8).
+
+### Changed
+
+- Reopening a rejected sale and the `eet:status` note use `Sale::isReopenable()`; the note no longer marks a sale as reopenable based on the error code alone.
+
+### Upgrade
+
+- Re-publish the migrations (`php artisan vendor:publish --tag="laravel-eet-module-migrations"`) and run `php artisan migrate` together with deploying 2.0.0. The new migration adds the deadline columns and fills `deadline_at` for existing sales. Rolling it back drops `deadline_warned_at`, so an already sent warning can be sent again.
+- Code that calls `Eet::resubmit()` must catch `SaleLocked`.
+
 ## [v1.0.1](https://github.com/gunner42/laravel-eet-module/compare/v1.0.0...v1.0.1) - 2026-11-17
 
 ### Changed
