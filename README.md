@@ -26,6 +26,13 @@ php artisan vendor:publish --tag="laravel-eet-module-migrations"
 php artisan migrate
 ```
 
+When you upgrade the package, publish the migrations again and run `migrate`: version 2.0.0 adds a migration (`deadline_at`, `deadline_warned_at` on `eet_sales`) that computes the 48 h deadline of existing sales. Run it together with deploying the new code, so that no older release stores sales in the meantime.
+
+```bash
+php artisan vendor:publish --tag="laravel-eet-module-migrations"
+php artisan migrate
+```
+
 Optionally publish the configuration and the translations (`cs`, `en`):
 
 ```bash
@@ -57,6 +64,7 @@ The configuration lives in `config/laravel-eet-module.php`. Every value outside 
 | `lock_store` | `null` | cache store for the per-sale and per-certificate locks (default store) |
 | `resubmission.connection`, `.queue`, `.backoff`, `.min_backoff`, `.max_ambiguous_attempts` | default connection, `[60, 300, 900, 3600]`, `30`, `3` | resubmission job |
 | `verification.sequence_number` | `OVERENI` | `porad_cis` of `Eet::verifyConnection()` |
+| `overdue.warn_before_hours` | `null` | `null` (off) or 1–47: dispatch `SaleDeadlineApproaching` this many hours before the 48 h deadline |
 | `retention.raw_xml_days` | `null` | default age for `eet:prune` |
 | `renewal.endpoint` | `https://ca.caeet.gov.cz/api` | CA EET API; `https`, host from `renewal.allowed_hosts`, port 443, no IP address |
 | `renewal.allowed_hosts` | `['ca.caeet.gov.cz', 'ca.zkus.caeet.gov.cz', 'ca.test.caeet.gov.cz']` | non-empty list of DNS names |
@@ -162,9 +170,24 @@ use Gunner42\LaravelEetModule\Data\ReversalData;
 $reversal = Eet::reverse($sale, new ReversalData($cashRegister, '2027/0002', now(), Amount::fromString('3264.50')));
 ```
 
+### Resubmitting
+
+`Eet::resubmit($sale)` makes one immediate attempt for an unconfirmed or stuck sale. A sale with nothing to send (`Confirmed`, `Verified`, a fresh `Pending`) is returned unchanged. When another attempt for the sale is running right now, it throws `SaleLocked` (`$exception->saleId`) and changes nothing. **Breaking in 2.0.0:** until 1.x the sale was returned unchanged. The queued job and `eet:resubmit` without `--sale` skip a locked sale silently; `eet:resubmit --sale=ID` lists it as skipped.
+
+`$sale->isLocked()` tells whether an attempt is running at this moment (for display only, e.g. "sending in progress"); it never takes the lock.
+
 ### Rejected sales
 
-A sale rejected with code 4 or after repeated ambiguous errors can be reopened with `Eet::resubmit($sale)` or `php artisan eet:resubmit --sale=ID`. Codes 2, 3, 6 and 7 need `force: true` / `--force`. Do not automate `--force` in a loop: it bypasses the limit of ambiguous errors.
+A sale rejected with code 4 or after repeated ambiguous errors can be reopened with `Eet::resubmit($sale)` or `php artisan eet:resubmit --sale=ID`; `$sale->isReopenable()` tells whether that works without force, and `$sale->rejectingAttempt` is the attempt with the code and text of the rejection. Codes 2, 3, 6 and 7 need `force: true` / `--force`. Do not automate `--force` in a loop: it bypasses the limit of ambiguous errors.
+
+### The 48 h deadline
+
+Every sale stores `deadline_at` (`occurredAt` + 48 h). `$sale->isOverdue()` is true for a live production sale that is still unconfirmed (or stuck) after it. For lists use the scopes:
+
+```php
+Sale::query()->overdue()->get();           // past the deadline
+Sale::query()->deadlineWithin(6)->get();   // deadline ends within 6 h (1–47), not yet past it
+```
 
 ### Verifying the connection
 
@@ -178,7 +201,7 @@ php artisan eet:verify CZ00000019 181 POKLADNA-1
 
 ### Events
 
-`SaleConfirmed`, `SaleVerified`, `SaleRejected`, `SaleUnconfirmed`, `SaleOverdue` (more than 48 h unconfirmed in production), `SaleReopened` and `SalePreflightWarned` in `Gunner42\LaravelEetModule\Events`, dispatched after the database write is committed. Certificate renewal dispatches `CertificateRenewed` (`certificate`, `successor`, `renewal`) and `CertificateRenewalFailed` (`certificate`, `renewal`, `problem`), also after the commit; both use `SerializesModels`, so they can be queued.
+`SaleConfirmed`, `SaleVerified`, `SaleRejected`, `SaleUnconfirmed`, `SaleOverdue` (more than 48 h unconfirmed in production), `SaleDeadlineApproaching` (once per sale, `overdue.warn_before_hours` before the deadline; a sale first checked after the deadline only gets `SaleOverdue`), `SaleReopened` and `SalePreflightWarned` in `Gunner42\LaravelEetModule\Events`, dispatched after the database write is committed. Certificate renewal dispatches `CertificateRenewed` (`certificate`, `successor`, `renewal`) and `CertificateRenewalFailed` (`certificate`, `renewal`, `problem`), also after the commit; both use `SerializesModels`, so they can be queued.
 
 ### Artisan commands
 

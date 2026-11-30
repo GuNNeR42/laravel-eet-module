@@ -18,6 +18,16 @@ final class SaleLock
     {
         $seconds = intdiv(ConfigurationValidator::integer('response_timeout_ms') + 999, 1000) + 30;
 
-        return $this->locks->acquire('laravel-eet-module:sale:'.$saleId, $seconds);
+        return $this->locks->acquire(self::key($saleId), $seconds);
+    }
+
+    public function isHeld(int $saleId): bool
+    {
+        return $this->locks->isHeld(self::key($saleId));
+    }
+
+    private static function key(int $saleId): string
+    {
+        return 'laravel-eet-module:sale:'.$saleId;
     }
 }

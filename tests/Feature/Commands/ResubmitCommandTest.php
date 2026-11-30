@@ -238,6 +238,20 @@ it('skips a sale whose lock is taken, lists it and does not count it for the exi
     Eet::assertSentCount(1);
 });
 
+it('lists a sale given by --sale whose lock is taken as skipped and does not count it for the exit code [R53, R107]', function (): void {
+    Eet::fake([FakeResponse::timeout()]);
+    $sale = register(cashRegister());
+    Cache::store()->lock('laravel-eet-module:sale:'.$sale->getKey(), 120)->get();
+
+    $this->artisan('eet:resubmit', ['--sale' => [(string) $sale->getKey()]])
+        ->expectsOutputToContain((string) $sale->getKey())
+        ->assertExitCode(0);
+
+    expect(freshSale($sale)->status)->toBe(SaleStatus::Unconfirmed)
+        ->and(attemptsOf($sale))->toHaveCount(1);
+    Eet::assertSentCount(1);
+});
+
 it('checks the 48 h deadline while running [R44, R53]', function (): void {
     Eet::fake([FakeResponse::timeout(), FakeResponse::timeout()]);
     fakeEetEvents();

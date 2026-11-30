@@ -8,6 +8,7 @@ use Gunner42\LaravelEetModule\Actions\NotifyOverdueSale;
 use Gunner42\LaravelEetModule\Actions\ResubmitSale;
 use Gunner42\LaravelEetModule\Actions\ResubmitUnconfirmedSale;
 use Gunner42\LaravelEetModule\Exceptions\InvalidConfiguration;
+use Gunner42\LaravelEetModule\Exceptions\SaleLocked;
 use Gunner42\LaravelEetModule\Exceptions\SaleNotReopenable;
 use Gunner42\LaravelEetModule\Models\Sale;
 use Gunner42\LaravelEetModule\Services\ConfigurationValidator;
@@ -95,6 +96,12 @@ final class ResubmitCommand extends Command
 
         try {
             $sale = $resubmit->handle($sale, $force);
+        } catch (SaleLocked) {
+            // another attempt is running: listed as skipped, the exit code is not affected (R53, R107)
+            $notifyOverdue->handle($sale->refresh());
+            $this->line("Sale {$sale->id} skipped (locked by another attempt).");
+
+            return;
         } catch (SaleNotReopenable $exception) {
             $this->error("Sale {$sale->id} cannot be reopened without --force (error code ".($exception->errorCode ?? 'unknown').').');
             $this->failed = true;

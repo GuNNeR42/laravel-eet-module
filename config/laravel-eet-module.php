@@ -97,6 +97,11 @@ return [
         'sequence_number' => 'OVERENI',
     ],
 
+    // hours before the 48 h deadline that SaleDeadlineApproaching is dispatched; null disables it (1–47)
+    'overdue' => [
+        'warn_before_hours' => null,
+    ],
+
     'retention' => [
         'raw_xml_days' => null,
     ],
