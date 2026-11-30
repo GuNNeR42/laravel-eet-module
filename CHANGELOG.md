@@ -1,8 +1,8 @@
 # Release Notes
 
-## [Unreleased](https://github.com/gunner42/laravel-eet-module/compare/v1.0.1...main)
+## [Unreleased](https://github.com/gunner42/laravel-eet-module/compare/v2.0.0...main)
 
-## [v2.0.0](https://github.com/gunner42/laravel-eet-module/compare/v1.0.1...v2.0.0) - unreleased
+## [v2.0.0](https://github.com/gunner42/laravel-eet-module/compare/v1.0.1...v2.0.0) - 2026-11-30
 
 ### Breaking
 
