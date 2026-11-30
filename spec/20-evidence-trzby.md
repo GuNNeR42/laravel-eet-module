@@ -1,8 +1,8 @@
 # 20 – Evidence tržby: odeslání, odpověď, opakované zaslání, storno
 
-> Stav: návrh · Verze: 0.7 · Navazuje na: `spec/01-eet-2-0-fakta.md`,
+> Stav: návrh · Verze: 0.8 · Navazuje na: `spec/01-eet-2-0-fakta.md`,
 > `spec/11-poplatnik-a-certifikat.md`, `spec/10-interface.md`, odpovědi
-> Q4–Q39 v `spec/99-open-questions.md`
+> Q4–Q39 a Q77–Q82 (issues #6–#8) v `spec/99-open-questions.md`
 
 ## Účel
 
@@ -19,6 +19,9 @@ systém EET nepotvrdí nebo neodmítne.
   `Confirmed` a `Verified` se už nic neodesílá. `Rejected` je konečný pro
   automatiku a lze ho jen výslovně znovuotevřít (R64).
 - **Uvízlá tržba**: `Pending` starší než hranice z R63.
+- **Lhůta 48 h** (`deadline_at`): `occurredAt` + 48 h (R109).
+- **Tržba před lhůtou** (pro N h): splňuje podmínky R44 kromě času a lhůta
+  48 h skončí nejvýš za N h, ale ještě neskončila (R110).
 - **Opakovatelný výsledek**: výsledek pokusu, po kterém se tržba zašle znovu
   (tabulka u R33).
 
@@ -132,8 +135,9 @@ systém EET nepotvrdí nebo neodmítne.
   `resubmit`, `verifyConnection`, job, `eet:verify`, `eet:resubmit`), všechny
   klíče kromě `retention.*`; `eet:prune` jen `retention.*`; `eet:status`
   jen `mode`, `response_signer.*`, `response_trust_store`,
-  `response_trust_store_max_certificates` a `response_timeout_ms` (hranice
-  uvízlé tržby R63); `eet:certificate:import` jen
+  `response_trust_store_max_certificates`, `response_timeout_ms` (hranice
+  uvízlé tržby R63) a `overdue.warn_before_hours` (R110);
+  `Sale::isLocked()` jen `lock_store` (R107); `eet:certificate:import` jen
   `default_environment`. Horní meze `response_timeout_ms` ani
   `response_clock_tolerance_seconds` nejsou (Q36: výchozí hodnoty,
   upravitelné). Hodnota mimo sloupec „Platné hodnoty“
@@ -454,7 +458,8 @@ systém EET nepotvrdí nebo neodmítne.
     zmrazeném čase v testech).
   - Bez příznaku je znovuotevření povoleno, jen když odmítající pokus měl
     kód 4 nebo výsledek `AmbiguousError` (kód 8, neznámý kód nebo kód 0
-    v ostrém módu po limitu R41).
+    v ostrém módu po limitu R41). Rozhoduje o tom `Sale::isReopenable()`
+    (R108).
   - Pro kódy 2, 3, 6 a 7 je potřeba výslovný příznak (Q31 → A):
     `Eet::resubmit($sale, force: true)` nebo
     `eet:resubmit --sale=ID --force`. Bez něj se vyhodí `SaleNotReopenable`
@@ -526,7 +531,7 @@ systém EET nepotvrdí nebo neodmítne.
   - Záznam pokusu se uloží vždy.
 - **R44** – Tržba v ostrém módu **a v produkčním prostředí**, která je
   `Unconfirmed` (nebo uvízlá, R63) a od jejíhož
-  `occurredAt` uplynulo víc než 48 h, vyvolá **jednou** event `SaleOverdue`
+  `occurredAt` uplynulo víc než 48 h (`deadline_at` < `now()`, R109), vyvolá **jednou** event `SaleOverdue`
   (uloží se `overdueNotifiedAt`). Kontroluje se po každém pokusu a při běhu
   `eet:resubmit` a `eet:status`. Opakované zasílání pokračuje dál.
   `[zdroj: P 6; Q6]`
@@ -534,8 +539,82 @@ systém EET nepotvrdí nebo neodmítne.
   jeden okamžitý pokus, pokud je tržba `Unconfirmed` nebo uvízlá (R63).
   Tržbu `Rejected` znovuotevře podle R64. Tržbu `Confirmed`, `Verified`
   nebo čerstvou `Pending` vrátí beze změny. Nejdřív se získá zámek R43.
-  Když je obsazený, vrátí tržbu beze změny: žádné znovuotevření, žádný
-  pokus, žádný job.
+  Když je obsazený, vyhodí `SaleLocked` (R107) a nic nezmění: žádné
+  znovuotevření, žádný pokus, žádný job, žádný event. **BREAKING** (Q77):
+  do verze 1.x se tržba vracela beze změny.
+
+### Dotazy a upozornění pro hostitele (issues #6–#8)
+
+- **R107** – **Obsazený zámek tržby** (Q77 → C, issue #6):
+  - `Sale::isLocked(): bool` vrátí `true`, právě když je zámek R43 této
+    tržby v okamžiku volání obsazený. Zámek nezíská, neuvolní ani
+    neprodlouží. Neplatný `lock_store` vyhodí `InvalidConfiguration` (R68).
+    Výsledek je jen okamžitý stav pro zobrazení (např. „Odeslání právě
+    probíhá“). O odeslání nerozhoduje.
+  - `Eet::resubmit()` a `ResubmitSale::handle()` vyhodí `SaleLocked`
+    (nese `int $saleId`), když zámek nejde získat (R45). Pořadí kontrol:
+    config (R68), otevřená transakce (R72), pak zámek. Zámek se získává
+    před kontrolou stavu, takže `SaleLocked` se vyhodí v jakémkoli stavu
+    tržby.
+  - Tržbu, kterou není co odeslat (`Confirmed`, `Verified`, čerstvá
+    `Pending`), `resubmit()` při volném zámku dál vrátí beze změny a bez
+    výjimky.
+  - Job a `eet:resubmit` bez `--sale` výjimku nevyhazují. Obsazený zámek
+    u nich dál znamená tiché přeskočení (R43, R53).
+- **R108** – **Lze znovuotevřít bez `force`** (Q78 → A, issue #7):
+  - `Sale::isReopenable(): bool` vrátí `true`, právě když je tržba
+    `Rejected` a její odmítající pokus (R64) má výsledek `AmbiguousError`,
+    nebo výsledek `Rejected` s kódem 4. Jinak vrací `false`, i u tržby
+    `Rejected` bez odmítajícího pokusu.
+  - `Sale::rejectingAttempt()` je relace na odmítající pokus
+    (`rejecting_attempt_id`). Bez odmítajícího pokusu (tržba není
+    `Rejected`, byla znovuotevřena nebo potvrzena, R64, R67) vrací `null`.
+  - `resubmit()` bez `force` (R64) i poznámka v `eet:status` (R54) se řídí
+    touto metodou. `SaleNotReopenable` dál nese kód odmítajícího pokusu.
+- **R109** – **Lhůta 48 h v databázi** (Q79 → A, issue #8):
+  - Sloupec `eet_sales.deadline_at` (datetime, index) obsahuje okamžik
+    `occurredAt` + 48 h. Počítá se ve skutečném čase, ne podle hodin na
+    zdi, takže přes změnu letního času je to pořád 48 h. Ukládá se v časové
+    zóně aplikace jako ostatní časová razítka.
+  - Vyplní se u každé nově uložené tržby (`register()`, `reverse()`,
+    factory) vždy z ukládaného `occurred_at`, tedy i když hostitel ve
+    factory `occurred_at` přepíše. Dál se nemění.
+  - Nová migrace sloupec přidá a u existujících tržeb ho dopočítá
+    z `occurred_at`. Po migraci nemá žádná tržba `deadline_at = null`.
+    Jako ostatní migrace balíčku jde vrátit (`down()` odstraní oba nové
+    sloupce i index). Dřívější migrace se nemění. README a CHANGELOG upozorní, že hostitel
+    musí znovu publikovat migrace (tag `laravel-eet-module-migrations`)
+    a spustit `migrate`.
+  - `isOverdue()` (R44) počítá lhůtu z `deadline_at`.
+- **R110** – **Upozornění před lhůtou** (Q80 → A, Q81 → A, Q82 → A):
+  - Config `overdue.warn_before_hours`: výchozí `null` (vypnuto), platné
+    hodnoty `null` nebo int 1–47. Jinak `InvalidConfiguration` s klíčem
+    `overdue.warn_before_hours` (R68), kontrolováno spolu s ostatním
+    configem odesílání a v `eet:status`.
+  - Tržba je **před lhůtou** pro N h, když je v ostrém módu, v produkci,
+    `Unconfirmed` nebo uvízlá (R63) a platí `deadline_at` − N h < `now()`
+    ≤ `deadline_at`. Tržba před lhůtou ani tržba po lhůtě (R44) se
+    nepřekrývají.
+  - Při zapnutém upozornění (N = `overdue.warn_before_hours`) vyvolá tržba
+    před lhůtou **jednou** event `SaleDeadlineApproaching` a uloží se
+    `deadline_warned_at = now()` (jako `overdue_notified_at`, R44). Kontroluje se na stejných místech jako R44: po
+    každém pokusu, při běhu `eet:resubmit` a `eet:status`. Event se vyvolá
+    po commitu (R39).
+  - Když se tržba poprvé zkontroluje až po lhůtě, vyvolá se jen
+    `SaleOverdue`. Upozornění se nedožene a `deadline_warned_at` zůstane
+    `null`.
+  - `deadline_warned_at` se nikdy nenuluje (ani po znovuotevření R64, ani
+    po změně N). Při `null` configu se nic nevyvolá ani neuloží.
+  - Výpis a exit kód `eet:status` (R54) se nemění.
+- **R111** – **Scopes pro seznamy** (Q80 → A, Q81 → A):
+  - `Sale::query()->overdue()` vrátí právě tržby, pro které platí
+    `isOverdue()` (R44).
+  - `Sale::query()->deadlineWithin(int $hours)` vrátí právě tržby před
+    lhůtou (R110) pro N = `$hours`, bez tržeb po lhůtě. Nezávisí na
+    `overdue.warn_before_hours`. `$hours` mimo 1–47 vyhodí
+    `\InvalidArgumentException`.
+  - Uvízlost (R63) obou scopes se počítá k okamžiku dotazu. Scopes vracejí
+    builder, takže jdou kombinovat s dalšími podmínkami.
 
 ### Ověřovací mód a ověření spojení
 
@@ -595,8 +674,8 @@ systém EET nepotvrdí nebo neodmítne.
     znovuotevře podle R64. U tržby, kterou znovuotevřít nejde, vypíše důvod.
   - `--force` se předá do R45/R64 (Q31) a platí jen spolu s `--sale`.
   - Ignoruje backoff, ale dodržuje R43. Tržbu přeskočenou kvůli obsazenému
-    zámku a ostatní tržby vypíše jako přeskočené; přeskočené tržby exit kód
-    neovlivní.
+    zámku (u `--sale` zachycená `SaleLocked`, R107) a ostatní tržby vypíše
+    jako přeskočené; přeskočené tržby exit kód neovlivní.
   - Neexistující ID vypíše jako chybu.
   - Neočekávaná výjimka u jedné tržby (Q41) příkaz nezastaví: zachytí se
     u každé tržby zvlášť, nahlásí se (`report()`, ID tržby ve výstupu)
@@ -611,7 +690,7 @@ systém EET nepotvrdí nebo neodmítne.
     nebo uvízlé a jsou po lhůtě 48 h (R44);
   - **všechny** tržby v ostrém módu a produkčním prostředí ve stavu
     `Rejected`, s poznámkou, zda jdou znovuotevřít bez `--force` (R64,
-    Q31);
+    Q31; podle `Sale::isReopenable()`, R108);
   - varování, když je config `mode = verification` a existuje poplatník
     v produkčním prostředí (tržby by tiše neplnily povinnost, R46).
   - varování (Q38 → A), když existuje produkční poplatník a zároveň
@@ -725,6 +804,12 @@ systém EET nepotvrdí nebo neodmítne.
 | Storno záporné částky | `InvalidAmount` | R49 |
 | Config `mode` se změní mezi prvním pokusem a opakováním | opakování použije mód uložený u tržby | R23 |
 | Proces spadl po uložení `Pending`, uplynulo 69 s | `eet:resubmit` ji odešle s `prvni_zaslani="true"` (žádný pokus neexistuje) | R63 |
+| `resubmit()` na `Unconfirmed`, zámek drží běžící job | `SaleLocked`, žádný pokus ani job | R45, R107 |
+| `eet:resubmit --sale=ID`, zámek obsazený | tržba vypsaná jako přeskočená, exit kód neovlivní | R53, R107 |
+| `warn_before_hours = 6`, kontrola přesně ve `deadline_at` − 6 h | žádné upozornění; o sekundu později `SaleDeadlineApproaching` | R110 |
+| Kontrola přesně v `deadline_at` | tržba je před lhůtou (není po lhůtě) | R44, R110 |
+| Tržba se poprvé kontroluje 49 h po `occurredAt` | jen `SaleOverdue`, žádné upozornění | R110 |
+| `occurredAt` 2027-03-27T10:00:00+01:00 (lhůta přes změnu času) | `deadline_at` = 2027-03-29T11:00:00+02:00 | R109 |
 | `Rejected` kódem 4, hostitel naimportuje správný certifikát a zavolá `resubmit()` | `SaleReopened`, nový pokus s novým certifikátem | R64 |
 | `resubmit()` na `Rejected` kódem 3 | `SaleNotReopenable` | R64 |
 | Pokus A `Confirmed`, souběžný pokus B později `Timeout` | stav zůstane `Confirmed` s POK z A | R67 |
@@ -782,6 +867,8 @@ erDiagram
         string confirmation_code
         bool is_test
         datetime overdue_notified_at
+        datetime deadline_at "occurredAt + 48 h"
+        datetime deadline_warned_at
     }
     SUBMISSION_ATTEMPT {
         uuid message_uuid UK
@@ -803,6 +890,9 @@ erDiagram
 
 `spec/10-interface.md`:
 - facade metody `register`, `reverse`, `resubmit`, `verifyConnection`, `fake`;
+- metody a scopes `Sale::isLocked()`, `isReopenable()`, `rejectingAttempt()`,
+  `overdue()`, `deadlineWithin()`; výjimka `SaleLocked`; event
+  `SaleDeadlineApproaching`;
 - DTO `SaleData`, `ReversalData`, `VerificationResult`, `Warning`,
   `SaleMessage`, `FakeResponse`;
 - hodnotový objekt `Amount`;
@@ -888,7 +978,15 @@ erDiagram
 - [ ] Tržba a pokus vzniklé pod `fake()` mají `is_fake = true`; `eet:status` ohlásí produkční fake tržbu a skončí kódem 1. `[R57, R54]`
 - [ ] Pod `fake()` vede playground tržba v ověřovacím módu i `FakeResponse::error(4)` u playground tržby k `Verified` / `Rejected` (ne `ResponseMismatch`), protože fake doplní `uuid_zpravy` a `test`. `[R57, R71]`
 - [ ] Po `Rejected` je `rejecting_attempt_id` vyplněné; pozdější pokus s jiným výsledkem ho nezmění; znovuotevření nastaví `reopened_at` a vynuluje `rejecting_attempt_id`; počítadlo R41 počítá jen pokusy s ID vyšším než `reopened_after_attempt_id`. `[R64, R41]`
-- [ ] `resubmit()` na `Rejected` s obsazeným zámkem nic nezmění (stav `Rejected`, žádný event, žádný job). `[R45]`
+- [ ] `resubmit()` na `Rejected` s obsazeným zámkem vyhodí `SaleLocked` s ID tržby a nic nezmění (stav `Rejected`, žádný event, žádný job). `[R45, R107]`
+- [ ] `resubmit()` na `Unconfirmed` i na `Confirmed` s obsazeným zámkem vyhodí `SaleLocked`, nic neodešle a nezaloží pokus; `resubmit()` na `Confirmed` s volným zámkem vrátí tržbu beze změny bez výjimky. `[R45, R107]`
+- [ ] `isLocked()` je `true`, když test zámek předem obsadí přes `Cache::store(...)->lock()`, a `false` po jeho uvolnění; volání zámek nezíská (následné `resubmit()` projde). Job a `eet:resubmit` bez `--sale` s obsazeným zámkem nevyhodí výjimku; `eet:resubmit --sale=ID` vypíše tržbu jako přeskočenou a exit kód neovlivní. `[R107, R53]`
+- [ ] `isReopenable()` je `true` pro `rejected(4)` a `ambiguousRejected()`, `false` pro `rejected(3)`, pro `Unconfirmed`, `Confirmed` a po znovuotevření; `rejectingAttempt()` vrátí odmítající pokus a po znovuotevření `null`. `[R108]`
+- [ ] Nová tržba má `deadline_at` = `occurredAt` + 48 h, i přes změnu času (`2027-03-27T10:00:00+01:00` → `2027-03-29T11:00:00+02:00`); storno a factory také. Tržba vložená bez `deadline_at` před poslední migrací ho po migraci má. `[R109]`
+- [ ] `overdue.warn_before_hours` = `0`, `48` nebo `'6'` vyhodí `InvalidConfiguration` s klíčem `overdue.warn_before_hours`; `null`, `1` a `47` projdou. `[R110, R68]`
+- [ ] Při `warn_before_hours = 6`: neúspěšný pokus v `deadline_at` − 6 h nevyvolá nic, v `deadline_at` − 6 h + 1 s vyvolá `SaleDeadlineApproaching` jednou a uloží `deadline_warned_at`; další pokus, `eet:resubmit` ani `eet:status` ho znovu nevyvolají. Tržba v ověřovacím módu, v `playground` nebo `Confirmed` ho nevyvolá; s `null` configem se nevyvolá nikdy. `[R110]`
+- [ ] Uvízlou tržbu před lhůtou upozorní `eet:status` i `eet:resubmit`; výstup a exit kód `eet:status` se tím nezmění. Tržba poprvé kontrolovaná po lhůtě vyvolá jen `SaleOverdue` a `deadline_warned_at` zůstane `null`. `[R110, R44, R54]`
+- [ ] `overdue()` vrátí přesně tržby s `isOverdue() = true` (ne tržbu přesně v `deadline_at`, ne playground, ověřovací mód ani `Confirmed`); `deadlineWithin(6)` vrátí tržbu v `deadline_at` − 6 h + 1 s i přesně v `deadline_at`, ale ne v `deadline_at` − 6 h ani po lhůtě; uvízlou `Pending` zahrne, čerstvou ne; `deadlineWithin(0)` a `deadlineWithin(48)` vyhodí `\InvalidArgumentException`. `[R111]`
 - [ ] Vzorek, ve kterém se obsah `BinarySecurityToken` (není součástí podpisu) zalomí po 76 znacích, projde jako `Confirmed`; subjekt se dvěma CN vede k `InvalidResponseSignature`. `[R35]`
 - [ ] Odpověď s BOM UTF-8 a XML deklarací (jako vzorek) projde parsováním; tělo s BOM UTF-16 nebo s bajtem NUL vede k `TransportError` (kategorie `encoding`). `[R65]`
 - [ ] Nastavené hodnoty `endpoints.allowed_hosts.*`, `response_max_bytes`, `response_trust_store_max_certificates`, `response_clock_tolerance_seconds`, `resubmission.min_backoff` a `verification.sequence_number` se projeví místo výchozích; IP adresa v `allowed_hosts` vyhodí `InvalidConfiguration`. `[R66, R35, R40, R47, R68]`
@@ -907,6 +1005,8 @@ erDiagram
 - Kontrola CRL u podpisového certifikátu odpovědi.
 - Podpora rozhraní EET 1 (v3) a budoucí hlavní verze v5.
 - Dávkové odesílání více tržeb najednou (zákon ho nepřipouští).
+- Výpis tržeb před lhůtou v `eet:status` (Q82) a dohnání upozornění po
+  lhůtě (Q80); seznam si hostitel sestaví přes scopes R111.
 - Automatizace `--force` (R64) ve smyčce obchází limit R41; README varuje.
 - Storno dobití (`amountForLaterDrawing`) přes `reverse()`. Hostitel použije
   `register()` se zápornými částkami.

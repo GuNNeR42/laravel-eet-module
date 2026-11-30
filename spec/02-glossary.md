@@ -45,6 +45,10 @@
 | Prostředí | `Environment` (enum) | – | env, stage |
 | Platný POK | `hasValidConfirmationCode()` | – | – |
 | Lhůta 48 h překročena | `SaleOverdue` (event), `overdueNotifiedAt` | – | late, expired |
+| Lhůta 48 h (`occurredAt` + 48 h) | `deadline_at`, scope `overdue()` | – | due date, expiry |
+| Tržba před lhůtou (upozornění) | `SaleDeadlineApproaching` (event), `deadlineWarnedAt`, `overdue.warn_before_hours`, scope `deadlineWithin()` | – | reminder, soon |
+| Obsazený zámek tržby (pokus právě běží) | `SaleLocked` (výjimka), `isLocked()` | – | busy, in progress |
+| Lze znovuotevřít bez `force` | `isReopenable()`, `rejectingAttempt()` | – | retryable |
 | Lokální varování (zjištěné balíčkem před odesláním) | `PreflightWarning` (enum), `preflightWarnings()` | – | warning (to je varování od EET) |
 | Nesrovnalost, která evidenci zablokuje | `SaleDataProblem` (enum) | – | – |
 | Uvízlá tržba | – (`Pending` po hranici R63) | – | stuck, orphan |

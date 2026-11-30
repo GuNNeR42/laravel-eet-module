@@ -6,9 +6,17 @@
 > (**BREAKING**).
 >
 > Pravidla: `R1–R18`, `R59–R60`, `R69–R70` v
-> `spec/11-poplatnik-a-certifikat.md`; `R19–R58`, `R61–R68`, `R71–R72` v
-> `spec/20-evidence-trzby.md`; `R90–R106` ve
+> `spec/11-poplatnik-a-certifikat.md`; `R19–R58`, `R61–R68`, `R71–R72`,
+> `R107–R111` v `spec/20-evidence-trzby.md`; `R90–R106` ve
 > `spec/12-obnova-certifikatu.md` (issue #2 v původním repu, nic z toho není BREAKING).
+>
+> **Verze 2.0.0** (issues #6–#8, Q77–Q82): **BREAKING** je jen chování
+> `resubmit()` při obsazeném zámku (R45, R107): místo vrácení tržby beze
+> změny vyhodí `SaleLocked`. Ostatní je přidané: `SaleLocked`,
+> `Sale::isLocked()`, `isReopenable()`, `rejectingAttempt()`, scopes
+> `overdue()` a `deadlineWithin()`, sloupce `deadline_at`
+> a `deadline_warned_at` (nová migrace, hostitel ji musí publikovat), event
+> `SaleDeadlineApproaching`, config `overdue.warn_before_hours`.
 
 Namespace: `Gunner42\LaravelEetModule\`. Níže se uvádí relativně.
 
@@ -34,7 +42,7 @@ routy ani pohledy.
 | `renewCertificate(Models\CashRegisterCertificate $certificate)` | `?Models\CertificateRenewal` (`null` = zámek obsazen, R104) | `CertificateNotRenewable`, `InvalidConfiguration`, `ActiveDatabaseTransaction` | R90–R104 |
 | `register(Models\CashRegister $cashRegister, Data\SaleData $data)` | `Models\Sale` | `InvalidSaleData`, `DuplicateSequenceNumber`, `InvalidConfiguration`, `ActiveDatabaseTransaction` | R19–R47, R61–R68 |
 | `reverse(Models\Sale $original, Data\ReversalData $data)` | `Models\Sale` | jako `register` + `InvalidAmount`, `ReversalTaxpayerMismatch`, `ReversalEnvironmentMismatch` | R48–R50 |
-| `resubmit(Models\Sale $sale, bool $force = false)` | `Models\Sale` | `InvalidConfiguration`, `SaleNotReopenable`, `ActiveDatabaseTransaction` | R45, R63, R64, R72 |
+| `resubmit(Models\Sale $sale, bool $force = false)` | `Models\Sale` | `InvalidConfiguration`, `SaleNotReopenable`, `SaleLocked` (**BREAKING**), `ActiveDatabaseTransaction` | R45, R63, R64, R72, R107 |
 | `verifyConnection(Models\CashRegister $cashRegister)` | `Data\VerificationResult` | `InvalidConfiguration` | R47 |
 | `fake(array<int, Testing\FakeResponse> $responses = [])` | `Testing\EetFake` | `\LogicException` mimo testy | R57 |
 | `createMessageUuidsUsing(?callable(): string $factory)` | `void` | `\LogicException` mimo testy | R29 |
@@ -140,6 +148,7 @@ nikdy neobsahují privátní klíč ani heslo (R15).
 | `ReversalTaxpayerMismatch` | – | R49 |
 | `ReversalEnvironmentMismatch` | – | R49 |
 | `SaleNotReopenable` | `?int $errorCode` | R64 |
+| `SaleLocked` | `int $saleId` | R45, R107 |
 | `InvalidConfiguration` | `string $key` | R32, R35, R43, R66, R68 |
 
 ## 6. Modely (`Models\*`) a tabulky
@@ -227,12 +236,17 @@ Relace `certificate()`, `successor()`. Nejvýš jedna aktivní obnova na certifi
 | `reopened_at` | datetime null | R41, R64 |
 | `reopened_after_attempt_id` | FK null → `eet_submission_attempts` | R40, R41, R64 |
 | `is_fake` | bool | R57, Q39 |
+| `deadline_at` | datetime, index | `occurredAt` + 48 h (R109); nová migrace, dopočítá existující tržby |
+| `deadline_warned_at` | datetime null | R110 |
 
 Unique `(environment, eic, registration_unit_number, cash_register_identifier,
 sequence_number, occurred_at)` (R27).
 Metody: `hasValidConfirmationCode(): bool`, `preflightWarnings(): list<PreflightWarning>`, `warnings(): Collection<int,
-Warning>`, `isOverdue(): bool` (`true`, právě když je tržba v ostrém módu, v produkci, `Unconfirmed` nebo uvízlá podle R63 a `occurredAt` + 48 h < `now()`). Relace: `taxpayer()`, `cashRegister()`,
-`attempts()`, `reversedSale()`, `reversals()`.
+Warning>`, `isOverdue(): bool` (`true`, právě když je tržba v ostrém módu, v produkci, `Unconfirmed` nebo uvízlá podle R63 a `deadline_at` < `now()`), `isLocked(): bool` (R107; `InvalidConfiguration` při neplatném `lock_store`), `isReopenable(): bool` (R108). Relace: `taxpayer()`, `cashRegister()`,
+`attempts()`, `reversedSale()`, `reversals()`, `rejectingAttempt(): BelongsTo<SubmissionAttempt>` (R108).
+Scopes (R111): `overdue()` (tržby s `isOverdue() = true`),
+`deadlineWithin(int $hours)` (tržby před lhůtou pro N = `$hours`, bez tržeb po
+lhůtě; `$hours` mimo 1–47 vyhodí `\InvalidArgumentException`).
 
 ### `SubmissionAttempt` → `eet_submission_attempts`
 
@@ -260,6 +274,8 @@ prostředí je `production` a mód `live`, pokud stav neříká jinak):
 - `playground()`: `Confirmed` v prostředí `playground` u poplatníka s prostředím `playground`, `isTest = true`, POK `…-ff`, pokus `Confirmed` s `test = true`;
 - `overdue()`: `unconfirmed()` s `occurredAt` = `now()` − 49 h, produkce, ostrý mód.
 
+Všechny stavy i factory bez stavu vyplní `deadline_at` podle `occurred_at` (R109).
+
 Factory certifikátu se nedodává; testy používají certifikáty z playgroundu
 nebo vlastní testovací CA.
 
@@ -275,6 +291,7 @@ Eventy tržeb mají `public readonly Models\Sale $sale` a vyvolávají se po com
 | `SaleRejected` | `?int $errorCode` |
 | `SaleUnconfirmed` | `Enums\AttemptOutcome $outcome` |
 | `SaleOverdue` | – |
+| `SaleDeadlineApproaching` | – (R110) |
 | `SaleReopened` | – |
 | `SalePreflightWarned` | `list<Enums\PreflightWarning> $warnings` (jen nová) |
 
@@ -301,7 +318,7 @@ fronta a zpoždění podle configu (R40–R43).
 | `eet:certificate:import {path} {--taxpayer=} {--password-stdin}` | 0 OK, 1 chyba | R18 |
 | `eet:certificate:renew {--taxpayer=*} {--certificate=*} {--dry-run}` | 0 žádná obnova `Failed` ani s dočasným problémem, žádný předpoklad / ID neselhal a žádná neočekávaná výjimka (obsazený zámek a `--dry-run` = 0); 1 jinak | R105 |
 | `eet:verify {eic} {registration-unit} {cash-register}` | 0 `Verified`, 1 jinak | R55 |
-| `eet:resubmit {--sale=*} {--force}` | 0 nic nezůstalo `Unconfirmed`, žádné znovuotevření neselhalo a žádné ID nechybělo; 1 jinak | R53, R63, R64 |
+| `eet:resubmit {--sale=*} {--force}` | 0 nic nezůstalo `Unconfirmed`, žádné znovuotevření neselhalo a žádné ID nechybělo (tržba přeskočená kvůli zámku, i `--sale` se `SaleLocked`, kód neovlivní); 1 jinak | R53, R63, R64, R107 |
 | `eet:status` | 0 nic z výčtu R54 a R106 nenastalo (po lhůtě, produkční `Rejected`, varování k módu, podpisovému certifikátu, trust store a fake tržbám, certifikát v okně obnovy bez nástupce, obnova `Failed` nebo `UnknownPendingRequest`); 1 jinak | R54, R106 |
 | `eet:prune {--days=}` | 0 OK, 1 `InvalidConfiguration` (R68) | R52 |
 
@@ -340,6 +357,7 @@ s názvem klíče (R68).
 | `resubmission.min_backoff` | `30` | int ≥ 1 | R40, Q35, Q36 |
 | `verification.sequence_number` | `'OVERENI'` | maska `porad_cis` (R20) | R47, Q36 |
 | `resubmission.max_ambiguous_attempts` | `3` | int ≥ 1 | R41 |
+| `overdue.warn_before_hours` | `null` (vypnuto) | `null` nebo int 1–47 | R110 |
 | `retention.raw_xml_days` | `null` | `null` nebo int ≥ 1 | R52 |
 | `renewal.endpoint` | `'https://ca.caeet.gov.cz/api'` | `https`, hostitel z `renewal.allowed_hosts`, port prázdný nebo 443, bez userinfo; v testech i `http://127.0.0.1:<port>` | R100 |
 | `renewal.allowed_hosts` | `['ca.caeet.gov.cz', 'ca.zkus.caeet.gov.cz', 'ca.test.caeet.gov.cz']` | neprázdný seznam DNS jmen (ne IP) | R100 |

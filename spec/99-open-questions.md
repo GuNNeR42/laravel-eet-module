@@ -1276,3 +1276,133 @@ Odpověď: A (2026-11-17)
 Doplnění k Q64 (2026-11-17): PR #9 v původním repu (obnova certifikátu) člověk mergnul bez
 běhu CI matice (odchylka → b pro tento PR). PHP 8.3 a Windows zůstávají
 neověřené do příštího běhu CI.
+
+## Kolo 22 – issues #6, #7, #8 (2026-11-30)
+
+Balíček je vydaný (v1.0.1). Všechno níže je zpětně kompatibilní (minor
+verze 1.1.0) s výjimkou Q77 a), která mění chování `resubmit()`.
+
+**Q77 – (#6) Jak `resubmit()` ohlásí obsazený zámek.** Dnes vrátí tržbu
+beze změny (R45), stejně jako u tržby, kterou není co odeslat. Hostitel
+to nerozliší.
+- a) Nová doménová výjimka `SaleLocked` (`Exceptions\SaleLocked`, nese
+  `int $saleId`), kterou `Eet::resubmit()` / `ResubmitSale::handle()`
+  vyhodí, když zámek R43 nejde získat. Nic se nezmění (žádné
+  znovuotevření, pokus ani job). „Vráceno beze změny“ pak znamená jen
+  „nic k odeslání“. `eet:resubmit --sale` výjimku zachytí a tržbu vypíše
+  jako přeskočenou (exit kód beze změny). Bez souběhu, odpovídá pravidlu
+  „explicitní výsledek“ v AGENTS.md. **BREAKING** chování → vydání 2.0.0. ★
+- b) Veřejný dotaz `Sale::isLocked(): bool` (zámek je teď obsazený),
+  `resubmit()` beze změny. Zpětně kompatibilní (1.1.0), ale se souběhem:
+  mezi dotazem a voláním může zámek získat job a `resubmit()` pak dál
+  tiše vrátí tržbu.
+- c) Obojí: `isLocked()` pro zobrazení v seznamu a `SaleLocked`
+  z `resubmit()` (BREAKING, 2.0.0).
+
+Odpověď: C (2026-11-30)
+
+**Q78 – (#7) Veřejný dotaz na znovuotevření.** Návrh: `Sale::isReopenable():
+bool` je `true`, právě když je tržba `Rejected` a odmítající pokus má výsledek
+`AmbiguousError` nebo `Rejected` s kódem 4 (R64). Pro jakýkoli jiný stav
+vrací `false`. `resubmit()` bez `force` a výpis `eet:status` (R54) se řídí
+touto metodou.
+- a) `isReopenable()` a navíc relace `Sale::rejectingAttempt(): BelongsTo`
+  (přes existující `rejecting_attempt_id`, aby hostitel ukázal kód
+  a text odmítnutí). ★
+- b) Jen `isReopenable()`.
+
+Odpověď: A (2026-11-30)
+
+**Q79 – (#8) Jak dotazovat lhůtu 48 h v databázi.** `occurred_at` je
+řetězec ve formátu EET s posunem (`…+01:00` / `…+02:00`). Porovnání
+řetězců v SQL se kolem změny letního času spletě až o hodinu a nejde
+přenositelně převést na MySQL, PostgreSQL i SQLite.
+- a) Nový sloupec `eet_sales.deadline_at` (datetime, index) = `occurredAt`
+  + 48 h, uložený v časové zóně aplikace jako ostatní časová razítka.
+  Vyplní se při založení tržby (i storna). Nová migrace sloupec přidá
+  a u existujících tržeb ho dopočítá. Scopes i `isOverdue()` ho
+  používají. Hostitel musí znovu publikovat migrace (README, CHANGELOG). ★
+- b) Scopes porovnávají řetězce a tolerují chybu až 1 h kolem změny času.
+- c) Žádné scopes, jen metody instance (issue #8 by zůstal napůl).
+
+Odpověď: A (2026-11-30)
+
+**Q80 – (#8) Hranice a překryv upozornění s `SaleOverdue`.** Platí
+`N = overdue.warn_before_hours`. Návrh: tržba je „před lhůtou“, když splňuje
+podmínky `isOverdue()` kromě času (ostrý mód, produkce, `Unconfirmed` nebo
+uvízlá) a platí `deadline_at − N h < now() ≤ deadline_at`. Tím se zrcadlí
+ostrá nerovnost u R44 a obě skupiny jsou disjunktní.
+- a) `SaleDeadlineApproaching` se vyvolá jen pro tržbu, která je „před
+  lhůtou“. Když se tržba poprvé zkontroluje až po lhůtě, vyvolá se jen
+  `SaleOverdue` (upozornění se nedožene). Scope
+  `deadlineWithin(int $hours)` vrací jen tržby „před lhůtou“ pro N =
+  `$hours` (bez propadlých), scope `overdue()` jen propadlé. Seznam „Dohled
+  EET“ sloučí obě skupiny. ★
+- b) Jako a), ale po lhůtě se vyvolají obě události (nejdřív upozornění)
+  a `deadlineWithin()` zahrnuje i propadlé tržby.
+
+Odpověď: A (2026-11-30)
+
+**Q81 – (#8) Platné hodnoty `overdue.warn_before_hours`.** Výchozí `null`
+(vypnuto).
+- a) `null` nebo int 1–47. Jinak `InvalidConfiguration` (R68).
+  `deadlineWithin(int $hours)` přijme 1–47, jinak vyhodí
+  `\InvalidArgumentException`. ★
+- b) `null` nebo int ≥ 1 bez horní hranice (≥ 48 by upozornil hned po
+  založení tržby).
+
+Odpověď: A (2026-11-30)
+
+**Q82 – (#8) Má `eet:status` vypisovat tržby „před lhůtou“?** Issue chce
+jen vyvolání události v `eet:status` (jako u R44).
+- a) Ne. `eet:status` jen vyvolá `SaleDeadlineApproaching` (je-li
+  zapnuté), výpis a exit kód se nemění. Seznam si hostitel udělá přes
+  scope. ★
+- b) Ano, vypsat je (při zapnutém `warn_before_hours`), exit kód beze změny.
+- c) Ano, vypsat je a exit kód 1.
+
+Odpověď: A (2026-11-30)
+
+Upřesnění architekta po testerovi (2026-11-30, bez nového rozhodnutí,
+plyne z R109/R44): `deadline_at` se vždy počítá z ukládaného `occurred_at`
+(i při přepsání ve factory); nová migrace je vratná jako ostatní;
+`deadline_warned_at = now()` stejně jako `overdue_notified_at`.
+
+### Kolo 22 – po revizi (reviewer + security, 2026-11-30)
+
+Opravy bez nového rozhodnutí (spadají pod R107, R110, R111): `isLocked()`
+na Laravelu 12.71 (memcached hlásí volný zámek jako obsazený, database
+nebere ohled na vypršení), přesnost `now()` v `isOverdue()` vs. scopes
+(sekundy), čerstvý stav tržby před `SaleOverdue` po `SaleLocked`, zbytečné
+UPDATE v `eet:status`.
+
+**Q83 – Migrace `deadline_at` při upgradu v produkci.** Na MySQL běží
+přidání sloupce, dopočet a `NOT NULL` jako samostatné kroky. Stará verze
+kódu, která během nasazení dál eviduje tržby, vloží `deadline_at = NULL`
+a krok `NOT NULL` selže (migrace zůstane napůl). Po něm zase stará verze
+neumí tržbu vložit. Na PostgreSQL drží celá migrace v jedné transakci
+exkluzivní zámek `eet_sales` po celý dopočet. Při milionech tržeb a
+dotazu po řádcích to zastaví evidenci na desítky minut.
+- a) Ponechat `NOT NULL` (R109 beze změny). Dopočet po dávkách (jeden
+  dotaz na dávku), těsně před `NOT NULL` se dopočet zopakuje, migrace
+  běží mimo transakci a jde bezpečně spustit znovu. README a CHANGELOG:
+  migraci spustit v režimu údržby (`php artisan down`) spolu s nasazením
+  kódu 2.0.0. ★
+- b) Sloupec zůstane `null`ovatelný. Nová verze ho vyplní vždy, ale tržby
+  vložené starou verzí během nasazení zůstanou `null` a scopes/upozornění
+  je neuvidí, dokud je nedopočítá další spuštění migrace. Změna R109.
+
+Odpověď: balíček zatím nepoužívají produkční aplikace, tedy udělat to co nejjednodušeji. (2026-11-30)
+Upřesnění architekta: migrace zůstává, jak je (`NOT NULL`, dopočet čte po 500 řádcích a zapisuje po řádku, R109 beze změny); README jen doporučí spustit ji spolu s nasazením kódu 2.0.0.
+
+**Q84 – (security, nízké, není regrese) Výjimka z listeneru hostitele
+zastaví naplánování dalšího pokusu.** Eventy (nově i
+`SaleDeadlineApproaching`) se vyvolávají synchronně před naplánováním
+jobu R40. Když listener hostitele vyhodí výjimku, další `ResubmitSale` se
+nenaplánuje a tržbu zachrání až `eet:resubmit` z cronu. Totéž platí pro
+všechny existující eventy.
+- a) Samostatné GitHub issue po mergi (týká se všech eventů, ne jen
+  #8). ★
+- b) Opravit v tomto PR.
+
+Odpověď: A (2026-11-30)

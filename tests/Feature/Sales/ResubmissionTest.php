@@ -11,6 +11,7 @@ use Gunner42\LaravelEetModule\Events\SaleOverdue;
 use Gunner42\LaravelEetModule\Events\SaleRejected;
 use Gunner42\LaravelEetModule\Events\SaleReopened;
 use Gunner42\LaravelEetModule\Exceptions\InvalidConfiguration;
+use Gunner42\LaravelEetModule\Exceptions\SaleLocked;
 use Gunner42\LaravelEetModule\Exceptions\SaleNotReopenable;
 use Gunner42\LaravelEetModule\Facades\Eet;
 use Gunner42\LaravelEetModule\Jobs\ResubmitSale;
@@ -200,7 +201,7 @@ describe('scheduling of resubmissions', function (): void {
             ->and(freshSale($pending)->status)->toBe(SaleStatus::Pending);
     });
 
-    it('lets the job and resubmit() skip a sale whose lock is taken, without sending or recording an attempt [R43, R45]', function (): void {
+    it('lets the job skip a sale whose lock is taken silently and resubmit() throw SaleLocked, without sending or recording an attempt [R43, R45, R107]', function (): void {
         Eet::fake([FakeResponse::timeout()]);
         fakeEetEvents();
         $sale = register(cashRegister());
@@ -208,32 +209,37 @@ describe('scheduling of resubmissions', function (): void {
         lockSale($sale);
 
         dispatch_sync(new ResubmitSale((int) $sale->getKey()));
-        $returned = Eet::resubmit(freshSale($sale));
 
-        expect($returned->status)->toBe(SaleStatus::Unconfirmed)
+        expect(fn (): Sale => Eet::resubmit(freshSale($sale)))->toThrow(SaleLocked::class)
+            ->and(freshSale($sale)->status)->toBe(SaleStatus::Unconfirmed)
             ->and(attemptsOf($sale))->toHaveCount(1);
         Eet::assertSentCount(1);
         Queue::assertNothingPushed();
     });
 
-    it('lets resubmit() on a rejected sale with a taken lock change nothing [R45]', function (): void {
+    it('lets resubmit() on a rejected sale with a taken lock throw SaleLocked with the sale ID and change nothing [R45, R107]', function (): void {
         Eet::fake([FakeResponse::error(4)]);
         $sale = register(cashRegister());
         fakeEetEvents();
         Queue::fake();
         lockSale($sale);
 
-        $returned = Eet::resubmit(freshSale($sale));
+        try {
+            Eet::resubmit(freshSale($sale));
 
-        expect($returned->status)->toBe(SaleStatus::Rejected)
-            ->and(freshSale($sale)->status)->toBe(SaleStatus::Rejected)
+            throw new AssertionFailedError('SaleLocked was not thrown.');
+        } catch (SaleLocked $exception) {
+            expect($exception->saleId)->toBe($sale->getKey());
+        }
+
+        expect(freshSale($sale)->status)->toBe(SaleStatus::Rejected)
             ->and(freshSale($sale)->reopened_at)->toBeNull()
             ->and(attemptsOf($sale))->toHaveCount(1);
         Event::assertNotDispatched(SaleReopened::class);
         Queue::assertNothingPushed();
     });
 
-    it('uses the configured lock store [R43]', function (): void {
+    it('uses the configured lock store [R43, R107]', function (): void {
         // a private cache directory keeps parallel workers from sharing lock files
         $directory = sys_get_temp_dir().DIRECTORY_SEPARATOR.'eet-locks-'.bin2hex(random_bytes(8));
         config()->set('cache.stores.file.path', $directory);
@@ -243,11 +249,13 @@ describe('scheduling of resubmissions', function (): void {
         $sale = register(cashRegister());
         Cache::store('file')->lock('laravel-eet-module:sale:'.$sale->getKey(), 120)->get();
 
-        Eet::resubmit(freshSale($sale));
-
-        expect(attemptsOf($sale))->toHaveCount(1);
-        Cache::store('file')->lock('laravel-eet-module:sale:'.$sale->getKey())->forceRelease();
-        File::deleteDirectory($directory);
+        try {
+            expect(fn (): Sale => Eet::resubmit(freshSale($sale)))->toThrow(SaleLocked::class)
+                ->and(attemptsOf($sale))->toHaveCount(1);
+        } finally {
+            Cache::store('file')->lock('laravel-eet-module:sale:'.$sale->getKey())->forceRelease();
+            File::deleteDirectory($directory);
+        }
     });
 
     it('dispatches SaleOverdue once for a production live sale unconfirmed for more than 48 h and keeps resubmitting [R44]', function (): void {

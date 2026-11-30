@@ -22,7 +22,7 @@ Use this skill when a Laravel application registers sales with the Czech EET 2.0
 ### 1. Install and configure
 
 - `composer require gunner42/laravel-eet-module`
-- `php artisan vendor:publish --tag="laravel-eet-module-migrations"` and `php artisan migrate`
+- `php artisan vendor:publish --tag="laravel-eet-module-migrations"` and `php artisan migrate` (again after every upgrade; 2.0.0 adds `deadline_at` / `deadline_warned_at`)
 - optionally `--tag="laravel-eet-module-config"` / `--tag="laravel-eet-module-lang"`
 - make sure the cache store (`lock_store`, default store) supports atomic locks (redis, database, memcached, dynamodb, file) and the queue connection (`resubmission.connection`) is a real queue (not sync, deferred, background, null); otherwise operations throw `InvalidConfiguration` with the key
 - keep `default_environment = playground` until the taxpayer has a production certificate
@@ -73,11 +73,14 @@ $pok = $sale->hasValidConfirmationCode() ? $sale->confirmation_code : null;
 - call outside of database transactions (`ActiveDatabaseTransaction` otherwise)
 - validation errors: `InvalidSaleData` (`field`, `problem`), `DuplicateSequenceNumber`
 - reversal: `Eet::reverse($sale, new ReversalData($cashRegister, 'S-1', now(), Amount::fromString('100.00')))`
-- reopen a rejected sale: `Eet::resubmit($sale)` (codes 2, 3, 6, 7 need `force: true`)
+- reopen a rejected sale: `Eet::resubmit($sale)` (codes 2, 3, 6, 7 need `force: true`); `$sale->isReopenable()` says whether it works without force, `$sale->rejectingAttempt` holds the code and text
+- `Eet::resubmit()` throws `SaleLocked` (`saleId`) while another attempt for the sale is running (since 2.0.0; nothing is changed); `$sale->isLocked()` only shows that state, e.g. "sending in progress"
 
 ### 5. React and monitor
 
-- listen to `SaleConfirmed`, `SaleRejected`, `SaleUnconfirmed`, `SaleOverdue`, `SaleReopened`, `SaleVerified`, `SalePreflightWarned` (`Gunner42\LaravelEetModule\Events`)
+- listen to `SaleConfirmed`, `SaleRejected`, `SaleUnconfirmed`, `SaleOverdue`, `SaleDeadlineApproaching`, `SaleReopened`, `SaleVerified`, `SalePreflightWarned` (`Gunner42\LaravelEetModule\Events`)
+- set `overdue.warn_before_hours` (1–47, default `null` = off) to get `SaleDeadlineApproaching` once per sale before the 48 h deadline
+- list sales that need attention with `Sale::query()->overdue()` and `Sale::query()->deadlineWithin($hours)` (1–47; disjoint with `overdue()`)
 - schedule `eet:resubmit`, `eet:status` (exit code 1 = attention needed, incl. certificates in the renewal window without a successor and failed renewals) and `eet:certificate:renew` daily; optionally `eet:prune --days=N`
 - check the connection with `Eet::verifyConnection($cashRegister)` or `php artisan eet:verify EIC UNIT CASH-REGISTER`
 
@@ -114,5 +117,6 @@ Read before executing:
 - do not try to renew playground certificates or store the downloaded PKCS#12 yourself
 - do not treat a POK of a test sale (`is_test`) as valid; use `hasValidConfirmationCode()`
 - do not automate `--force` reopening in a loop
+- do not call `isLocked()` before `resubmit()` to avoid `SaleLocked`; catch `SaleLocked` instead
 - do not print EET error texts without escaping them
 - do not use `Eet::fake()` outside of tests (it throws)

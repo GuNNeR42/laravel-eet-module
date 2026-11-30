@@ -71,8 +71,14 @@ final class StatusCommand extends Command
 
     private function overdue(NotifyOverdueSale $notifyOverdue): bool
     {
-        $sales = $this->productionLive()->awaitingResubmission()->orderBy('id')->get()
-            ->filter(static fn (Sale $sale): bool => $sale->isOverdue());
+        $sales = $this->productionLive()->awaitingResubmission()->orderBy('id')->get();
+
+        // SaleOverdue or SaleDeadlineApproaching for every awaiting sale; only overdue ones are listed (R44, R110)
+        foreach ($sales as $sale) {
+            $notifyOverdue->handle($sale);
+        }
+
+        $sales = $sales->filter(static fn (Sale $sale): bool => $sale->isOverdue());
 
         if ($sales->isEmpty()) {
             return false;
@@ -81,7 +87,6 @@ final class StatusCommand extends Command
         $this->error('Unconfirmed production sales after the 48 h deadline:');
 
         foreach ($sales as $sale) {
-            $notifyOverdue->handle($sale);
             $lastAttempt = $sale->attempts()->orderByDesc('id')->first();
             $this->describe($sale, $lastAttempt?->error_code);
         }
@@ -100,12 +105,8 @@ final class StatusCommand extends Command
         $this->error('Rejected production sales:');
 
         foreach ($sales as $sale) {
-            $rejecting = $sale->rejecting_attempt_id === null ? null : SubmissionAttempt::query()->find($sale->rejecting_attempt_id);
-            $reopenable = $rejecting !== null
-                && ($rejecting->outcome === AttemptOutcome::AmbiguousError || $rejecting->error_code === 4);
-
-            $this->describe($sale, $rejecting?->error_code);
-            $this->line($reopenable ? '    can be reopened with eet:resubmit --sale' : '    reopening needs eet:resubmit --sale --force');
+            $this->describe($sale, $sale->rejectingAttempt?->error_code);
+            $this->line($sale->isReopenable() ? '    can be reopened with eet:resubmit --sale' : '    reopening needs eet:resubmit --sale --force');
         }
 
         return true;

@@ -6,6 +6,7 @@ use Carbon\CarbonImmutable;
 use Gunner42\LaravelEetModule\Data\SaleData;
 use Gunner42\LaravelEetModule\Enums\Environment;
 use Gunner42\LaravelEetModule\Events\SaleConfirmed;
+use Gunner42\LaravelEetModule\Events\SaleDeadlineApproaching;
 use Gunner42\LaravelEetModule\Events\SaleOverdue;
 use Gunner42\LaravelEetModule\Events\SalePreflightWarned;
 use Gunner42\LaravelEetModule\Events\SaleRejected;
@@ -124,6 +125,7 @@ function fakeEetEvents(): void
         SaleRejected::class,
         SaleUnconfirmed::class,
         SaleOverdue::class,
+        SaleDeadlineApproaching::class,
         SaleReopened::class,
         SalePreflightWarned::class,
     ]);

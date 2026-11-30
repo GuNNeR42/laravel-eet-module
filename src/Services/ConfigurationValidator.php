@@ -64,6 +64,7 @@ final class ConfigurationValidator
         $this->backoff();
         $this->integerAtLeast('resubmission.max_ambiguous_attempts', 1);
         $this->verificationSequenceNumber();
+        self::warnBeforeHours();
     }
 
     /**
@@ -103,6 +104,29 @@ final class ConfigurationValidator
         $this->responseSigner();
         $this->trustStore();
         $this->renewalDaysBeforeExpiry();
+        self::warnBeforeHours();
+    }
+
+    /**
+     * Sale::isLocked() (R107).
+     */
+    public function forLock(): void
+    {
+        $this->lockStore();
+    }
+
+    /**
+     * overdue.warn_before_hours: null (disabled) or 1–47 (R110).
+     */
+    public static function warnBeforeHours(): ?int
+    {
+        $hours = config('laravel-eet-module.overdue.warn_before_hours');
+
+        if ($hours !== null && (! is_int($hours) || $hours < 1 || $hours > 47)) {
+            throw new InvalidConfiguration('overdue.warn_before_hours');
+        }
+
+        return $hours;
     }
 
     /**

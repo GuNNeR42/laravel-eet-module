@@ -4,12 +4,11 @@ declare(strict_types=1);
 
 namespace Gunner42\LaravelEetModule\Actions;
 
-use Gunner42\LaravelEetModule\Enums\AttemptOutcome;
 use Gunner42\LaravelEetModule\Enums\SaleStatus;
 use Gunner42\LaravelEetModule\Events\SaleReopened;
+use Gunner42\LaravelEetModule\Exceptions\SaleLocked;
 use Gunner42\LaravelEetModule\Exceptions\SaleNotReopenable;
 use Gunner42\LaravelEetModule\Models\Sale;
-use Gunner42\LaravelEetModule\Models\SubmissionAttempt;
 use Gunner42\LaravelEetModule\Services\ConfigurationValidator;
 use Gunner42\LaravelEetModule\Services\DatabaseTransactionGuard;
 use Gunner42\LaravelEetModule\Services\ResubmissionScheduler;
@@ -17,7 +16,8 @@ use Gunner42\LaravelEetModule\Services\SaleLock;
 
 /**
  * One immediate attempt for an unconfirmed or stuck sale; reopens a rejected
- * sale (R45, R63, R64, R72). Other sales are returned unchanged.
+ * sale (R45, R63, R64, R72). Other sales are returned unchanged; a taken
+ * lock throws SaleLocked (R107).
  */
 final class ResubmitSale
 {
@@ -37,7 +37,7 @@ final class ResubmitSale
         $lock = $this->lock->acquire($sale->id);
 
         if ($lock === null) {
-            return $sale;
+            throw new SaleLocked($sale->id);
         }
 
         try {
@@ -60,18 +60,13 @@ final class ResubmitSale
     }
 
     /**
-     * Rejected → Unconfirmed; without force only after code 4 or the
-     * AmbiguousError limit, decided by the rejecting attempt (R64).
+     * Rejected → Unconfirmed; without force only when isReopenable() (R64,
+     * R108).
      */
     private function reopen(Sale $sale, bool $force): void
     {
-        $rejecting = $sale->rejecting_attempt_id === null ? null : SubmissionAttempt::query()->find($sale->rejecting_attempt_id);
-        $reopenable = $rejecting !== null
-            && ($rejecting->outcome === AttemptOutcome::AmbiguousError
-                || ($rejecting->outcome === AttemptOutcome::Rejected && $rejecting->error_code === 4));
-
-        if (! $reopenable && ! $force) {
-            throw new SaleNotReopenable($rejecting?->error_code);
+        if (! $force && ! $sale->isReopenable()) {
+            throw new SaleNotReopenable($sale->rejectingAttempt?->error_code);
         }
 
         $lastAttemptId = $sale->attempts()->max('id');
