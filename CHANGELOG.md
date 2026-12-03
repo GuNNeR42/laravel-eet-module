@@ -2,6 +2,10 @@
 
 ## [Unreleased](https://github.com/gunner42/laravel-eet-module/compare/v2.0.0...main)
 
+### Fixed
+
+- Package models no longer throw a `TypeError` when the host application calls `Date::use(CarbonImmutable::class)`; model dates now go through the host's `Date` factory (#11).
+
 ## [v2.0.0](https://github.com/gunner42/laravel-eet-module/compare/v1.0.1...v2.0.0) - 2026-11-30
 
 ### Breaking
