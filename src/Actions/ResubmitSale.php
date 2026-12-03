@@ -49,12 +49,17 @@ final class ResubmitSale
                 return $sale;
             }
 
-            $attempt = $this->sendAttempt->handle($sale);
+            [$attempt, $listenerException] = $this->sendAttempt->handle($sale);
         } finally {
             $lock->release();
         }
 
-        $this->scheduler->scheduleAfter($sale, $attempt);
+        $this->scheduler->scheduleAfter($sale, $attempt, $listenerException);
+
+        // the sale is stored and sent; the host listener exception is passed on unchanged (R113)
+        if ($listenerException !== null) {
+            throw $listenerException;
+        }
 
         return $sale->refresh();
     }

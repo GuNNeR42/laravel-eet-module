@@ -98,23 +98,28 @@ final class SubmitNewSale
             return $this->existing($environment, $messageData) ?? throw new DuplicateSequenceNumber;
         }
 
-        if ($warnings !== []) {
-            event(new SalePreflightWarned($sale, $warnings));
-        }
-
         $lock = $this->lock->acquire($sale->id);
 
         if ($lock === null) {
+            // without an attempt the warnings are announced right after the lock check (R113)
+            if ($warnings !== []) {
+                event(new SalePreflightWarned($sale, $warnings));
+            }
+
             return $sale;
         }
 
         try {
-            $attempt = $this->sendAttempt->handle($sale, $messageUuid);
+            [$attempt, $listenerException] = $this->sendAttempt->handle($sale, $messageUuid, $warnings);
         } finally {
             $lock->release();
         }
 
-        $this->scheduler->scheduleAfter($sale, $attempt);
+        $this->scheduler->scheduleAfter($sale, $attempt, $listenerException);
+
+        if ($listenerException !== null) {
+            throw $listenerException;
+        }
 
         return $sale->refresh();
     }

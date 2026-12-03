@@ -7,7 +7,7 @@
 >
 > Pravidla: `R1–R18`, `R59–R60`, `R69–R70` v
 > `spec/11-poplatnik-a-certifikat.md`; `R19–R58`, `R61–R68`, `R71–R72`,
-> `R107–R111` v `spec/20-evidence-trzby.md`; `R90–R106` ve
+> `R107–R111`, `R113` v `spec/20-evidence-trzby.md`; `R90–R106` ve
 > `spec/12-obnova-certifikatu.md` (issue #2 v původním repu, nic z toho není BREAKING);
 > `R112` v sekci 6 tohoto souboru (issue #11, oprava chyby, není BREAKING).
 >
@@ -18,6 +18,20 @@
 > `overdue()` a `deadlineWithin()`, sloupce `deadline_at`
 > a `deadline_warned_at` (nová migrace, hostitel ji musí publikovat), event
 > `SaleDeadlineApproaching`, config `overdue.warn_before_hours`.
+>
+> **Issue #10** (R113, Q85–Q94; není BREAKING, verze 2.1.0, Q92 → B).
+> Změny chování pro changelog (sekce „Changed“):
+> - výjimka z listeneru hostitele už nezastaví naplánování jobu R40 ani
+>   odeslání tržby s lokálním varováním;
+> - `register()` a `reverse()` vyvolají `SalePreflightWarned` až po pokusu
+>   (za přechodovým eventem, tržba v něm už není `Pending`) a jen jednou,
+>   i když k varováním z validace přibude `CertificateEicMismatch`;
+> - job výjimku z listeneru nahlásí a skončí úspěšně (neobjeví se ve
+>   `failed_jobs`);
+> - `eet:status` nahlásí a přeskočí jakoukoli výjimku z kontroly R44/R110
+>   (i chybu databáze, Q93), pokračuje dalšími tržbami a skončí kódem 1;
+> - `eet:resubmit` a `eet:status` ji počítají jako neočekávanou výjimku
+>   (exit 1).
 
 Namespace: `Gunner42\LaravelEetModule\`. Níže se uvádí relativně.
 
@@ -41,16 +55,19 @@ routy ani pohledy.
 | `importCertificate(Models\Taxpayer $taxpayer, #[\SensitiveParameter] string $contents, #[\SensitiveParameter] ?string $password = null)` | `Models\CashRegisterCertificate` | `InvalidCertificate` | R9–R15, R70 |
 | `supportsLegacyPkcs12()` | `bool` | – | R70 |
 | `renewCertificate(Models\CashRegisterCertificate $certificate)` | `?Models\CertificateRenewal` (`null` = zámek obsazen, R104) | `CertificateNotRenewable`, `InvalidConfiguration`, `ActiveDatabaseTransaction` | R90–R104 |
-| `register(Models\CashRegister $cashRegister, Data\SaleData $data)` | `Models\Sale` | `InvalidSaleData`, `DuplicateSequenceNumber`, `InvalidConfiguration`, `ActiveDatabaseTransaction` | R19–R47, R61–R68 |
-| `reverse(Models\Sale $original, Data\ReversalData $data)` | `Models\Sale` | jako `register` + `InvalidAmount`, `ReversalTaxpayerMismatch`, `ReversalEnvironmentMismatch` | R48–R50 |
-| `resubmit(Models\Sale $sale, bool $force = false)` | `Models\Sale` | `InvalidConfiguration`, `SaleNotReopenable`, `SaleLocked` (**BREAKING**), `ActiveDatabaseTransaction` | R45, R63, R64, R72, R107 |
+| `register(Models\CashRegister $cashRegister, Data\SaleData $data)` | `Models\Sale` | `InvalidSaleData`, `DuplicateSequenceNumber`, `InvalidConfiguration`, `ActiveDatabaseTransaction` | R19–R47, R61–R68, R113 |
+| `reverse(Models\Sale $original, Data\ReversalData $data)` | `Models\Sale` | jako `register` + `InvalidAmount`, `ReversalTaxpayerMismatch`, `ReversalEnvironmentMismatch` | R48–R50, R113 |
+| `resubmit(Models\Sale $sale, bool $force = false)` | `Models\Sale` | `InvalidConfiguration`, `SaleNotReopenable`, `SaleLocked` (**BREAKING**), `ActiveDatabaseTransaction` | R45, R63, R64, R72, R107, R113 |
 | `verifyConnection(Models\CashRegister $cashRegister)` | `Data\VerificationResult` | `InvalidConfiguration` | R47 |
 | `fake(array<int, Testing\FakeResponse> $responses = [])` | `Testing\EetFake` | `\LogicException` mimo testy | R57 |
 | `createMessageUuidsUsing(?callable(): string $factory)` | `void` | `\LogicException` mimo testy | R29 |
 | `assertSent(?callable(Data\SaleMessage): bool $callback = null)`, `assertSentCount(int $count)`, `assertNothingSent()` | `void` | `PHPUnit\Framework\AssertionFailedError` (jen po `fake()`) | R57 |
 
 Výsledek odeslání **není výjimka**. `register()` vrací tržbu v jejím stavu
-(`Confirmed`, `Verified`, `Rejected`, `Unconfirmed`).
+(`Confirmed`, `Verified`, `Rejected`, `Unconfirmed`). Výjimka: `register()`,
+`reverse()` a `resubmit()` předají výjimku z listeneru hostitele, i když je
+tržba uložená a odeslaná (R113). Když potom selže i naplánování jobu, předají
+výjimku z naplánování a výjimku z listeneru nahlásí (`report()`, Q91).
 
 ## 2. Actions (`Actions\*`, jedna veřejná metoda `handle()`)
 
@@ -301,7 +318,7 @@ nebo vlastní testovací CA.
 ## 7. Eventy (`Events\*`)
 
 Eventy tržeb mají `public readonly Models\Sale $sale` a vyvolávají se po commitu
-(R39).
+(R39) v pořadí a s chováním při výjimce z listeneru podle R113.
 
 | Event | Navíc |
 |---|---|
@@ -328,7 +345,8 @@ Cache zámek pokusu: klíč `laravel-eet-module:sale:{id}`, TTL
 `laravel-eet-module:certificate:{id}`, TTL `renewal.max_wait_seconds` + 5 × ⌈`renewal.timeout_ms` / 1000⌉ + 60 s (R104).
 
 `Jobs\ResubmitSale` (`ShouldQueue`), konstruktor `(int $saleId)`. Spojení,
-fronta a zpoždění podle configu (R40–R43).
+fronta a zpoždění podle configu (R40–R43). Výjimku z listeneru vyhozenou po
+naplánování dalšího jobu předá do `report()` a skončí úspěšně (R113).
 
 ## 9. Artisan příkazy
 
@@ -337,8 +355,8 @@ fronta a zpoždění podle configu (R40–R43).
 | `eet:certificate:import {path} {--taxpayer=} {--password-stdin}` | 0 OK, 1 chyba | R18 |
 | `eet:certificate:renew {--taxpayer=*} {--certificate=*} {--dry-run}` | 0 žádná obnova `Failed` ani s dočasným problémem, žádný předpoklad / ID neselhal a žádná neočekávaná výjimka (obsazený zámek a `--dry-run` = 0); 1 jinak | R105 |
 | `eet:verify {eic} {registration-unit} {cash-register}` | 0 `Verified`, 1 jinak | R55 |
-| `eet:resubmit {--sale=*} {--force}` | 0 nic nezůstalo `Unconfirmed`, žádné znovuotevření neselhalo a žádné ID nechybělo (tržba přeskočená kvůli zámku, i `--sale` se `SaleLocked`, kód neovlivní); 1 jinak | R53, R63, R64, R107 |
-| `eet:status` | 0 nic z výčtu R54 a R106 nenastalo (po lhůtě, produkční `Rejected`, varování k módu, podpisovému certifikátu, trust store a fake tržbám, certifikát v okně obnovy bez nástupce, obnova `Failed` nebo `UnknownPendingRequest`); 1 jinak | R54, R106 |
+| `eet:resubmit {--sale=*} {--force}` | 0 nic nezůstalo `Unconfirmed`, žádné znovuotevření neselhalo a žádné ID nechybělo (tržba přeskočená kvůli zámku, i `--sale` se `SaleLocked`, kód neovlivní) a žádná tržba neskončila neočekávanou výjimkou, ani z listeneru; 1 jinak | R53, R63, R64, R107, R113 |
+| `eet:status` | 0 nic z výčtu R54 a R106 nenastalo (po lhůtě, produkční `Rejected`, varování k módu, podpisovému certifikátu, trust store a fake tržbám, certifikát v okně obnovy bez nástupce, obnova `Failed` nebo `UnknownPendingRequest`) a kontrola R44/R110 žádné tržby neskončila výjimkou; 1 jinak | R54, R106, R113 |
 | `eet:prune {--days=}` | 0 OK, 1 `InvalidConfiguration` (R68) | R52 |
 
 Balíček sám nic neplánuje. README doporučí hostiteli naplánovat

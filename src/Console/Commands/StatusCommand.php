@@ -20,6 +20,7 @@ use Gunner42\LaravelEetModule\Models\Taxpayer;
 use Gunner42\LaravelEetModule\Services\ConfigurationValidator;
 use Illuminate\Console\Command;
 use Illuminate\Database\Eloquent\Builder;
+use Throwable;
 
 /**
  * Overview for monitoring (R54, R106): counts by status and environment,
@@ -73,15 +74,24 @@ final class StatusCommand extends Command
     {
         $sales = $this->productionLive()->awaitingResubmission()->orderBy('id')->get();
 
+        $failed = false;
+
         // SaleOverdue or SaleDeadlineApproaching for every awaiting sale; only overdue ones are listed (R44, R110)
         foreach ($sales as $sale) {
-            $notifyOverdue->handle($sale);
+            try {
+                $notifyOverdue->handle($sale);
+            } catch (Throwable $exception) {
+                // a host listener exception is reported and the check continues (R113)
+                report($exception);
+                $this->error("Sale {$sale->id} failed with an unexpected error; see the application log.");
+                $failed = true;
+            }
         }
 
         $sales = $sales->filter(static fn (Sale $sale): bool => $sale->isOverdue());
 
         if ($sales->isEmpty()) {
-            return false;
+            return $failed;
         }
 
         $this->error('Unconfirmed production sales after the 48 h deadline:');

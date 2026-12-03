@@ -73,7 +73,8 @@ systém EET nepotvrdí nebo neodmítne.
   `UnusualRegistrationUnitNumber`, `CertificateEicMismatch`) se ukládají
   u tržby bez duplicit a vrací je `Sale::preflightWarnings()`. Když tržba
   dostane nové lokální varování, vyvolá se event `SalePreflightWarned`.
-  Lokální varování nikdy nezastaví odeslání.
+  Lokální varování nikdy nezastaví odeslání, ani výjimkou z listeneru:
+  `SalePreflightWarned` se vyvolá až po pokusu (R113).
 - **R22** – Nepovinné údaje (`delegatingEic`, `amountForLaterDrawing`,
   `drawnAmount`) se do zprávy zapíšou, jen když jsou zadané. Atribut
   `povereni_vice_popl="true"` se zapíše, jen když je
@@ -448,6 +449,7 @@ systém EET nepotvrdí nebo neodmítne.
     `Rejected` ji převede `Rejected → Unconfirmed`, vyvolá event
     `SaleReopened` a hned provede jeden pokus podle R42 (stejná `Data`,
     nové UUID, `prvni_zaslani="false"`, nový výběr certifikátu).
+    Výjimka: výjimka z listeneru `SaleReopened` pokus zastaví (R113).
   - Rozhoduje **odmítající pokus**, tedy ten, který tržbu převedl do
     `Rejected`. Ukládá se jako `eet_sales.rejecting_attempt_id`; pozdější
     záznamy pokusů (R67) se nepočítají. Při znovuotevření se
@@ -605,7 +607,8 @@ systém EET nepotvrdí nebo neodmítne.
     `null`.
   - `deadline_warned_at` se nikdy nenuluje (ani po znovuotevření R64, ani
     po změně N). Při `null` configu se nic nevyvolá ani neuloží.
-  - Výpis a exit kód `eet:status` (R54) se nemění.
+  - Výpis a exit kód `eet:status` (R54) se nemění. Výjimka: výjimka
+    z listeneru `SaleDeadlineApproaching` vede ke kódu `1` (R113).
 - **R111** – **Scopes pro seznamy** (Q80 → A, Q81 → A):
   - `Sale::query()->overdue()` vrátí právě tržby, pro které platí
     `isOverdue()` (R44).
@@ -615,6 +618,75 @@ systém EET nepotvrdí nebo neodmítne.
     `\InvalidArgumentException`.
   - Uvízlost (R63) obou scopes se počítá k okamžiku dotazu. Scopes vracejí
     builder, takže jdou kombinovat s dalšími podmínkami.
+
+### Výjimka z listeneru hostitele (issue #10)
+
+- **R113** – **Výjimka z listeneru hostitele** (Q85 → A, Q86 → C,
+  Q88 → A, Q89 → A, Q90 → A, Q91 → A, Q93 → A, Q94 → A):
+  - Pořadí po pokusu (R39, R40, R43): commit výsledku → eventy v tomto
+    pořadí: přechodový event R39 (`SaleConfirmed`, `SaleVerified`,
+    `SaleRejected` nebo `SaleUnconfirmed`), `SalePreflightWarned` (R62),
+    `SaleOverdue` nebo `SaleDeadlineApproaching` (R44, R110) → uvolnění
+    zámku R43 → naplánování jobu R40. Listenery běží, dokud je zámek R43
+    obsazený (`isLocked()` v nich vrací `true`).
+  - Když listener vyhodí výjimku, další eventy tohoto pokusu se
+    nevyvolají. Zámek se přesto uvolní a job R40 se naplánuje přesně
+    jednou se zpožděním podle R40 (jen po opakovatelném výsledku, jako
+    bez výjimky). Teprve potom se výjimka předá volajícímu beze změny
+    (stejná instance). Tržba i záznam pokusu zůstanou uložené.
+  - Když po výjimce z listeneru selže i naplánování jobu (Q91 → A),
+    předá se výjimka z naplánování a výjimka z listeneru se předá do
+    `report()`.
+  - Výjimka z jednoho listeneru zastaví i další listenery téhož eventu
+    (dispatcher Laravelu). Ty event v tomto pokusu nedostanou.
+  - Kontrola R44/R110 po pokusu (včetně zápisu razítka) je součást eventů
+    pokusu: jakákoli její výjimka se chová jako výjimka z listeneru
+    (Q93 → A).
+  - Nevyvolaný `SaleOverdue` nebo `SaleDeadlineApproaching` se jen odloží:
+    razítko (`overdue_notified_at`, `deadline_warned_at`) se nenastaví
+    a další kontrola event vyvolá. Nevyvolaný přechodový event
+    a `SalePreflightWarned` se už nevyvolají nikdy. Když vyhodí výjimku
+    listener samotného `SaleOverdue` nebo `SaleDeadlineApproaching`,
+    razítko zůstane nastavené a event se nezopakuje.
+  - `SalePreflightWarned` v `register()` a `reverse()` (Q86 → C) se
+    vyvolá až po pokusu, na místě podle prvního bodu, jako **jeden** event
+    se všemi novými varováními tržby: nejdřív varování z validace, za nimi
+    `CertificateEicMismatch` z pokusu (R62). Výjimka z jeho listeneru tak
+    odeslání nikdy nezastaví. Když se pokus neprovede (obsazený zámek,
+    R43), event se vyvolá hned po zjištění obsazeného zámku. Když pokus
+    skončí jinou výjimkou než z listeneru, event se nevyvolá; varování
+    zůstanou uložená v `preflightWarnings()`.
+  - `SaleReopened` (R64, Q86 → C): výjimka z jeho listeneru se předá
+    hned. Tržba zůstane `Unconfirmed` (znovuotevřená), pokus neproběhne
+    a job se nenaplánuje. Odešle ji další `resubmit()` nebo
+    `eet:resubmit`.
+  - `register()`, `reverse()` a `resubmit()` výjimku z listeneru předají
+    volajícímu. Opakované `register()` nebo `reverse()` se stejnými daty
+    vrátí uloženou tržbu beze změny, bez pokusu, eventu a jobu (R26).
+  - Job `ResubmitSale` (Q88 → A): výjimku z listeneru kteréhokoli eventu
+    pokusu předá do `report()` a skončí úspěšně, takže ho worker
+    nezopakuje. Platí po opakovatelném výsledku (další job je už
+    naplánovaný podle druhého bodu) i po konečném (`Confirmed`,
+    `Verified`, `Rejected`), kdy se další job nenaplánuje. Ostatní výjimky
+    (např. `InvalidConfiguration` podle R68) job vyhodí jako dosud.
+  - `eet:resubmit` (Q89 → A): výjimka z listeneru, ať z pokusu, nebo
+    z kontroly R44/R110 v příkazu (i u tržby přeskočené kvůli
+    `SaleLocked`), je neočekávaná výjimka podle R53: `report()`, chyba
+    s ID tržby ve výstupu, další tržby pokračují, exit kód `1`.
+  - `eet:status` (Q89 → A, Q93 → A): jakákoli výjimka z kontroly R44/R110
+    (i z listeneru `SaleOverdue` nebo `SaleDeadlineApproaching`) se předá
+    do `report()`, vypíše se chybový řádek R53 s ID tržby, kontrola
+    pokračuje dalšími tržbami, výpis R54 se dokončí a příkaz skončí
+    kódem `1`.
+  - README a Boost skill (Q90 → A) uvedou: výjimka, která není doménovou
+    výjimkou balíčku, může z `register()`, `reverse()` a `resubmit()`
+    přijít až po uložení a odeslání tržby; opakovat se má se stejnými
+    daty (R26). Pro maily a podobné vedlejší efekty doporučí listenery
+    `ShouldQueue`. Věta „The result is never an exception“ se opraví.
+    Nesmí slibovat, že po výjimce je tržba vždy odeslaná a job naplánovaný
+    (neplatí u `SaleReopened`, obsazeného zámku a konečného výsledku).
+    Uvedou také, že synchronní listener eventu tržby běží pod zámkem R43
+    s omezeným TTL (Q94 → A).
 
 ### Ověřovací mód a ověření spojení
 
@@ -675,10 +747,12 @@ systém EET nepotvrdí nebo neodmítne.
   - `--force` se předá do R45/R64 (Q31) a platí jen spolu s `--sale`.
   - Ignoruje backoff, ale dodržuje R43. Tržbu přeskočenou kvůli obsazenému
     zámku (u `--sale` zachycená `SaleLocked`, R107) a ostatní tržby vypíše
-    jako přeskočené; přeskočené tržby exit kód neovlivní.
+    jako přeskočené; přeskočené tržby exit kód neovlivní. Výjimka:
+    výjimka z listeneru u přeskočené tržby vede ke kódu `1` (R113).
   - Neexistující ID vypíše jako chybu.
   - Neočekávaná výjimka u jedné tržby (Q41) příkaz nezastaví: zachytí se
-    u každé tržby zvlášť, nahlásí se (`report()`, ID tržby ve výstupu)
+    u každé tržby zvlášť, nahlásí se (`report()`, ve výstupu chybový řádek
+    `Sale {ID} failed with an unexpected error; see the application log.`)
     a příkaz pokračuje dalšími tržbami (Q45 → A).
   - Skončí kódem `0`, když po běhu žádná zpracovaná tržba nezůstala
     `Unconfirmed`, žádné znovuotevření nebylo odmítnuto, žádné ID
@@ -700,6 +774,7 @@ systém EET nepotvrdí nebo neodmítne.
   - varování (Q39 → A), když existuje produkční tržba s `is_fake = true`.
 
   Skončí kódem `0`, když nic z toho nenastalo, jinak `1` (pro monitoring).
+  Kód `1` vede i výjimka z listeneru během kontroly (R113).
 - **R55** – `eet:verify {eic} {registration-unit} {cash-register}` zavolá
   R47 a vypíše výsledek, kód, text, varování a `X-Global-Transaction-Id`.
   Skončí kódem `0` při výsledku `Verified`, jinak `1`. Neexistující pokladní
@@ -991,6 +1066,23 @@ erDiagram
 - [ ] Odpověď s BOM UTF-8 a XML deklarací (jako vzorek) projde parsováním; tělo s BOM UTF-16 nebo s bajtem NUL vede k `TransportError` (kategorie `encoding`). `[R65]`
 - [ ] Nastavené hodnoty `endpoints.allowed_hosts.*`, `response_max_bytes`, `response_trust_store_max_certificates`, `response_clock_tolerance_seconds`, `resubmission.min_backoff` a `verification.sequence_number` se projeví místo výchozích; IP adresa v `allowed_hosts` vyhodí `InvalidConfiguration`. `[R66, R35, R40, R47, R68]`
 - [ ] Každá hodnota enumů z R58 má neprázdný překlad v `cs` i `en`. `[R58]`
+- [ ] Listener `SaleUnconfirmed` vyhodí výjimku: `register()` vyhodí tutéž instanci, tržba je `Unconfirmed` s jedním pokusem a `ResubmitSale` je naplánovaný právě jednou se zpožděním 60 s; zámek je v okamžiku `push` volný (ověřeno stejně jako u kritéria R40 o volném zámku). Totéž platí pro `reverse()` a pro `resubmit()` uvízlé tržby `Pending` (R63); u `resubmit()` se volný zámek při `push` ověří i se skutečnou frontou `sync`. `[R113, R40]`
+- [ ] Listener `SaleUnconfirmed` vyhodí výjimku a naplánování `ResubmitSale` selže (fronta vyhodí výjimku při `push`): `register()` vyhodí výjimku z naplánování a výjimka z listeneru je nahlášená (`Exceptions::fake()`). `[R113]`
+- [ ] Listener `SaleConfirmed` vyhodí výjimku: `register()` ji vyhodí, tržba je `Confirmed` s POK a žádný job se nenaplánuje. `[R113, R40]`
+- [ ] Během listeneru přechodového eventu vrací `Sale::isLocked()` `true`; `ResubmitSale` se naplánuje až po návratu všech listenerů. `[R113, R43]`
+- [ ] Listener `SaleUnconfirmed` vyhodí u tržby po lhůtě: `SaleOverdue` se nevyvolá a `overdue_notified_at` zůstane `null`; další pokus `SaleOverdue` vyvolá. `[R113, R44]`
+- [ ] Listener `SaleOverdue` vyhodí: job se naplánuje, `overdue_notified_at` je nastavené a další pokus `SaleOverdue` už nevyvolá. Totéž pro `SaleDeadlineApproaching` a `deadline_warned_at`. `[R113, R44, R110]`
+- [ ] `register()` tržby s varováním `SaleInFuture` (fake potvrdí): `SaleConfirmed` se vyvolá před jediným `SalePreflightWarned` s `[SaleInFuture]`. Když listener `SalePreflightWarned` vyhodí, `register()` ji vyhodí, ale tržba je `Confirmed` s jedním pokusem. `[R113, R62]`
+- [ ] `register()` tržby s varováním `SaleInFuture`, podepsané certifikátem s jiným EIČ: vyvolá se právě jeden `SalePreflightWarned` s `[SaleInFuture, CertificateEicMismatch]` (v tomto pořadí). `[R113, R62]`
+- [ ] `register()` tržby s varováním při předem obsazeném zámku: `SalePreflightWarned` se vyvolá jednou, tržba zůstane `Pending` bez pokusu. `[R113, R62, R43]`
+- [ ] Listener `SaleReopened` vyhodí: `resubmit()` ji vyhodí, tržba je `Unconfirmed` s `reopened_at`, nevznikl nový pokus ani job. `[R113, R64]`
+- [ ] Po výjimce z listeneru vrátí opakované `register()` se stejnými daty uloženou tržbu bez nového pokusu, eventu a jobu. `[R113, R26]`
+- [ ] Job `ResubmitSale`, při kterém listener `SaleOverdue` vyhodí: job výjimku nevyhodí, `report()` ji dostal (`Exceptions::fake()`) a další `ResubmitSale` je naplánovaný právě jednou. Při listeneru `SaleConfirmed`, který vyhodí, job také skončí úspěšně s nahlášenou výjimkou a nic se nenaplánuje. Výjimka vzniklá v pokusu mimo listener se z jobu vyhodí: továrna UUID (`Eet::createMessageUuidsUsing`) vrátí pro pokus jobu neplatné UUID a job vyhodí `\LogicException` (R29), nic se neodešle ani nenaplánuje. `[R113, R29]`
+- [ ] `eet:resubmit` bez `--sale` se dvěma uvízlými tržbami, fake je potvrdí a listener `SaleConfirmed` vyhodí u tržby s nižším ID: obě jsou `Confirmed`, výjimka je nahlášená (`Exceptions::fake()`), výstup obsahuje chybový řádek R53 (`Sale {ID} failed with an unexpected error; see the application log.`) s ID první tržby a exit kód je `1` (bez výjimky by byl `0`). Totéž s `--sale`. `[R113, R53]`
+- [ ] `eet:resubmit --sale` u tržby po lhůtě s předem obsazeným zámkem, listener `SaleOverdue` vyhodí: výstup obsahuje chybový řádek R53 s ID tržby, výjimka je nahlášená a exit kód je `1` (bez výjimky by byl `0`). `[R113, R53, R107]`
+- [ ] `eet:resubmit` bez `--sale` se dvěma uvízlými tržbami, listener `SaleUnconfirmed` vyhodí u první: obě dostanou pokus a právě jeden naplánovaný `ResubmitSale`. `[R113, R53, R40]`
+- [ ] `eet:resubmit --sale=ID --force` u tržby `Rejected`, listener `SaleReopened` vyhodí: tržba je `Unconfirmed`, nevznikl nový pokus ani job, výjimka je nahlášená a exit kód je `1`. `[R113, R64]`
+- [ ] `eet:status` se dvěma uvízlými tržbami před lhůtou (`warn_before_hours = 6`), listener `SaleDeadlineApproaching` vyhodí u tržby s nižším ID: druhá event dostane, výjimka je nahlášená, výstup obsahuje chybový řádek R53 (`Sale {ID} failed with an unexpected error; see the application log.`) s ID první tržby a exit kód je `1` (bez výjimky by byl `0`). `[R113, R54, R110]`
 
 ## Mimo rozsah
 

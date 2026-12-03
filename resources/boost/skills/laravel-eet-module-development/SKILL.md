@@ -70,6 +70,7 @@ $pok = $sale->hasValidConfirmationCode() ? $sale->confirmation_code : null;
 ```
 
 - the result is the sale in its status (`Confirmed`, `Verified`, `Rejected`, `Unconfirmed`), not an exception; unconfirmed sales are resubmitted by the queued `ResubmitSale` job
+- an exception from a host event listener is passed on by `register()`, `reverse()` and `resubmit()` and may come after the sale was stored and sent; any exception that is not a package domain exception may come after the sale exists, so retry with the same data (returns the stored sale), never with a new sequence number
 - call outside of database transactions (`ActiveDatabaseTransaction` otherwise)
 - validation errors: `InvalidSaleData` (`field`, `problem`), `DuplicateSequenceNumber`
 - reversal: `Eet::reverse($sale, new ReversalData($cashRegister, 'S-1', now(), Amount::fromString('100.00')))`
@@ -79,6 +80,7 @@ $pok = $sale->hasValidConfirmationCode() ? $sale->confirmation_code : null;
 ### 5. React and monitor
 
 - listen to `SaleConfirmed`, `SaleRejected`, `SaleUnconfirmed`, `SaleOverdue`, `SaleDeadlineApproaching`, `SaleReopened`, `SaleVerified`, `SalePreflightWarned` (`Gunner42\LaravelEetModule\Events`)
+- use `ShouldQueue` listeners for mails and other slow side effects: a synchronous listener of a sale event runs under the sale's lock (TTL `response_timeout_ms` + 30 s), and a throwing listener stops the other listeners of the event and is passed on to the caller (the job reports it; `eet:resubmit` and `eet:status` exit with 1)
 - set `overdue.warn_before_hours` (1–47, default `null` = off) to get `SaleDeadlineApproaching` once per sale before the 48 h deadline
 - list sales that need attention with `Sale::query()->overdue()` and `Sale::query()->deadlineWithin($hours)` (1–47; disjoint with `overdue()`)
 - schedule `eet:resubmit`, `eet:status` (exit code 1 = attention needed, incl. certificates in the renewal window without a successor and failed renewals) and `eet:certificate:renew` daily; optionally `eet:prune --days=N`

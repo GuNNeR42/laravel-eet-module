@@ -35,12 +35,15 @@ use Gunner42\LaravelEetModule\Services\Transport;
 use Illuminate\Support\Facades\DB;
 use OpenSSLAsymmetricKey;
 use SensitiveParameter;
+use Throwable;
 
 /**
  * Performs one attempt for a sale (R16, R29–R37, R41, R51, R67): selects the
  * certificate, builds, signs and sends the message, evaluates the response,
  * stores the attempt and writes the result to the sale conditionally. The
- * caller holds the lock (R43) and schedules the resubmission (R40).
+ * caller holds the lock (R43) and schedules the resubmission (R40). The
+ * first exception of a host listener is returned, not thrown, so the caller
+ * can release the lock and schedule before it passes it on (R113).
  *
  * @internal
  */
@@ -56,7 +59,11 @@ final class SendSaleAttempt
         private readonly NotifyOverdueSale $notifyOverdue,
     ) {}
 
-    public function handle(Sale $sale, ?string $messageUuid = null): SubmissionAttempt
+    /**
+     * @param  list<PreflightWarning>  $validationWarnings  new warnings of register()/reverse(), dispatched after the attempt (R62, R113)
+     * @return array{SubmissionAttempt, ?Throwable}
+     */
+    public function handle(Sale $sale, ?string $messageUuid = null, array $validationWarnings = []): array
     {
         $startStatus = $sale->status;
         $uuid = $messageUuid ?? MessageUuid::next($this->eet->messageUuidFactory());
@@ -103,7 +110,7 @@ final class SendSaleAttempt
             : [];
 
         $events = [];
-        $attempt = DB::transaction(function () use ($sale, $startStatus, $header, $sentAt, $evaluation, $certificate, $xml, $duration, $fake, $newWarnings, &$events): SubmissionAttempt {
+        $attempt = DB::transaction(function () use ($sale, $startStatus, $header, $sentAt, $evaluation, $certificate, $xml, $duration, $fake, $newWarnings, $validationWarnings, &$events): SubmissionAttempt {
             $attempt = $sale->attempts()->create([
                 'message_uuid' => $header->messageUuid,
                 'is_first_submission' => $header->isFirstSubmission,
@@ -137,7 +144,13 @@ final class SendSaleAttempt
                     array_map(static fn (PreflightWarning $warning): string => $warning->value, $newWarnings),
                 )));
                 $sale->save();
-                $events[] = static fn (Sale $sale): SalePreflightWarned => new SalePreflightWarned($sale, $newWarnings);
+            }
+
+            // one event with the validation warnings first, then CertificateEicMismatch (R62, R113)
+            $warnings = [...$validationWarnings, ...$newWarnings];
+
+            if ($warnings !== []) {
+                $events[] = static fn (Sale $sale): SalePreflightWarned => new SalePreflightWarned($sale, $warnings);
             }
 
             return $attempt;
@@ -145,13 +158,18 @@ final class SendSaleAttempt
 
         $sale->refresh();
 
-        foreach ($events as $event) {
-            event($event($sale));
+        // a listener exception skips the remaining events of this attempt (R113)
+        try {
+            foreach ($events as $event) {
+                event($event($sale));
+            }
+
+            $this->notifyOverdue->handle($sale);
+        } catch (Throwable $listenerException) {
+            return [$attempt, $listenerException];
         }
 
-        $this->notifyOverdue->handle($sale);
-
-        return $attempt;
+        return [$attempt, null];
     }
 
     private function evaluate(TransportResult $result, string $uuid, Sale $sale, bool $verifySignature): ResponseEvaluation
