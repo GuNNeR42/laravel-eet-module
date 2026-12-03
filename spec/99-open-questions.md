@@ -1406,3 +1406,214 @@ všechny existující eventy.
 - b) Opravit v tomto PR.
 
 Odpověď: A (2026-11-30)
+
+## Kolo 23 – issue #10: výjimka z listeneru hostitele (2026-12-03)
+
+Navazuje na Q84 → A. Eventy R39, R44 a R110 se vyvolávají synchronně po
+commitu, ale před naplánováním jobu R40 (`ResubmitSale`, `ResubmitUnconfirmedSale`,
+`register()`). Když listener hostitele vyhodí výjimku, job se nenaplánuje
+a tržbu zachrání až `eet:resubmit` z cronu. `register()` navíc vyhodí
+výjimku, i když je tržba uložená a pokus proběhl.
+
+**Q85 – Jak se má balíček zachovat, když listener hostitele vyhodí výjimku?**
+- a) Job R40 se naplánuje vždy (i když listener vyhodil výjimku), výjimka
+  se pak předá volajícímu beze změny. Chování Laravelu zůstane (výjimka
+  z listeneru není skrytá). `register()` může dál vyhodit výjimku u uložené
+  tržby; opakované volání se stejnými daty vrátí uloženou tržbu (R26).
+  Eventy za tím, který selhal, se v tomto pokusu nevyvolají. ★
+- b) Výjimky z listenerů balíček zachytí, předá do `report()` a pokračuje
+  (vyvolá i další eventy, naplánuje job, `register()` vrátí tržbu).
+  Hostitel výjimku uvidí jen v logu, volající se o ní nedozví.
+- c) Naplánovat job před vyvoláním eventů. Mění pořadí v R40; s frontou
+  `sync` (testy) by se další pokus provedl dřív, než listener uvidí
+  `SaleUnconfirmed`.
+
+Odpověď: A (2026-12-03)
+
+**Q86 – Výjimka z listeneru eventu vyvolaného před pokusem.** Q85 řeší
+eventy po pokusu. Dva eventy se ale vyvolávají před ním:
+`SalePreflightWarned` v `register()`/`reverse()` (tržba je uložená jako
+`Pending`) a `SaleReopened` v `resubmit()` (tržba je už `Unconfirmed`).
+Dnes výjimka z listeneru zastaví operaci: pokus neproběhne, job se
+nenaplánuje. `Pending` tržbu po 68 s (R63) a znovuotevřenou `Unconfirmed`
+tržbu pak odešle až `eet:resubmit` z cronu.
+- a) Ponechat: výjimka se předá hned, bez pokusu a bez jobu. Tržba je
+  uložená a `eet:resubmit` ji odešle (`Pending` jako uvízlou). Pravidlo to
+  jen popíše. ★
+- b) Pokus i job proběhnou i tak a výjimka se předá až na konci. Eventy
+  po pokusu se ale podle Q85 → A nevyvolají (např. `SaleConfirmed` se
+  ztratí úplně, protože přechod nastane jen jednou).
+- c) Přesunout `SalePreflightWarned` z `register()`/`reverse()` za pokus
+  (mění pořadí eventů); `SaleReopened` jako a).
+
+Odpověď: C (2026-12-03)
+
+### Kolo 23 – revize Q84–Q86 (reviewer, 2026-12-03)
+
+Bez nového rozhodnutí (pravidlo to jen výslovně uvede): pevné pořadí
+commit → eventy (přechodový event, `SalePreflightWarned` při
+`CertificateEicMismatch`, `SaleOverdue` | `SaleDeadlineApproaching`) →
+uvolnění zámku → job → předání první výjimky beze změny. Listenery běží se
+zámkem R43. Podle Q85 → A se `SaleOverdue` a `SaleDeadlineApproaching` za
+selhaným eventem jen odloží (razítko se nenastaví, další kontrola je
+dožene), kdežto přechodový event a `SalePreflightWarned` z pokusu se
+ztratí natrvalo.
+
+**Q87 – Revize Q86: platí A, nebo C?** Reviewer upozornil, že Q86 → A
+odporuje R62 („Lokální varování nikdy nezastaví odeslání“). Rozbitý
+listener `SalePreflightWarned` by zastavil odeslání každé tržby
+s varováním (`UnusualRegistrationUnitNumber` platí pro všechny tržby
+jednotky). Tržba zůstane `Pending` bez pokusu i jobu a zachrání ji jen
+cron `eet:resubmit`, který balíček jen doporučuje. Bez cronu propadne
+lhůta 48 h.
+- a) Ponechat Q86 → A a R62 doplnit o výjimku pro listener.
+- c) Q86 → C: `SalePreflightWarned` z `register()`/`reverse()` se vyvolá
+  až po pokusu, spolu s ostatními eventy pokusu. `SaleReopened` zůstane
+  podle A. ★
+
+Odpověď: C, opraveno (2026-12-03)
+
+**Q88 – Výjimka z listeneru uvnitř jobu `ResubmitSale`.** Podle Q85 → A
+job naplánuje další `ResubmitSale` a pak spadne na výjimce. Při
+`tries > 1` (Horizon, `--tries=3`) ho worker hned zopakuje bez backoffu.
+Proběhne tak pokus mimo backoff a vznikne druhý řetěz jobů, který poběží,
+dokud tržba není potvrzená. R43 brání jen souběhu, ne dvěma řetězům.
+- a) Job výjimku předá do `report()` a skončí úspěšně. Další job je už
+  naplánovaný. ★
+- b) Job výjimku vyhodí (chování Laravelu) a README upozorní na
+  `tries = 1`.
+- c) Job dostane `$tries = 1` (změna kontraktu §8, `queue:retry` by
+  řetěz zdvojil i tak).
+
+Odpověď: A (2026-12-03)
+
+**Q89 – Výjimka z listeneru v `eet:resubmit` a `eet:status`.** Volání
+`NotifyOverdueSale` po pokusu leží v `eet:resubmit` mimo `try/catch`.
+Výjimka z listeneru `SaleOverdue`/`SaleDeadlineApproaching` proto ukončí
+celý příkaz a další tržby se nezpracují, což odporuje R53. V `eet:status`
+výjimka přeruší smyčku dřív, než se vypíše výčet R54.
+- a) V obou příkazech je to neočekávaná výjimka podle R53. Příkaz ji
+  předá do `report()`, vypíše chybu u tržby, pokračuje dalšími tržbami
+  a skončí s exit kódem 1. ★
+- b) `eet:resubmit` podle a). `eet:status` výjimku jen zapíše do
+  `report()`, výpis dokončí a exit kód nezmění.
+
+Odpověď: A (2026-12-03)
+
+**Q90 – Slib v README „The result is never an exception“.** Podle Q85 →
+A může `register()` (i `reverse()`, `resubmit()`) vyhodit výjimku
+z listeneru až po uložení a odeslání tržby. Hostitel, který ji vyloží
+jako „tržba nevznikla“ a zaeviduje ji znovu s dalším pořadovým číslem,
+vytvoří v EET dvě tržby za jeden prodej. Laravel se navíc zastaví na
+prvním listeneru, který vyhodí, takže další listenery téhož eventu ho
+nedostanou.
+- a) README a Boost skill uvedou: výjimka, která není doménovou výjimkou
+  balíčku, může přijít po uložení tržby, opakovat je třeba se stejnými
+  daty (R26). Pro maily a podobné vedlejší efekty doporučí listenery
+  `ShouldQueue`. ★
+- b) Jen opravit větu v README, bez doporučení.
+
+Odpověď: A (2026-12-03)
+
+### Kolo 23 – revize specifikace R113 (reviewer, 2026-12-03)
+
+Opravy bez nového rozhodnutí: odkazy na výjimku R113 v R53, R54, R64,
+R110 a v §1 kontraktu; job po konečném výsledku se chová stejně jako po
+opakovatelném (Q88 → A); výjimka z listeneru zastaví i další listenery
+téhož eventu (dispatcher Laravelu); doplněná a zpřesněná akceptační
+kritéria (`reverse()`, sloučený `SalePreflightWarned`, `eet:resubmit`
+s potvrzením, `SaleReopened` v příkazu, ostatní výjimky jobu).
+
+**Q91 – Naplánování jobu selže po výjimce z listeneru.** Podle R113 se
+po výjimce z listeneru ještě naplánuje job. Když selže i to (např.
+nedostupný Redis při `dispatch`), jsou dvě výjimky a předat jde jen
+jednu.
+- a) Předá se výjimka z naplánování (job chybí, to je vážnější).
+  Výjimka z listeneru se předá do `report()`. ★
+- b) Předá se výjimka z listeneru (podle R113 „beze změny“), výjimka
+  z naplánování se předá do `report()`.
+
+Odpověď: A (2026-12-03)
+
+**Q92 – Je změna z issue #10 BREAKING?** Rozhraní eventů se nemění, ale
+hostitel pozná: `SalePreflightWarned` přijde až po přechodovém eventu
+a tržba v něm už není `Pending`; při varování z validace
+a `CertificateEicMismatch` přijde jeden event místo dvou; výjimka
+z listeneru už nezastaví odeslání; selhání listeneru v jobu se neobjeví
+ve `failed_jobs`; `eet:status` může nově skončit kódem `1`. Q77 označil
+srovnatelnou změnu chování (R45) jako BREAKING.
+- a) BREAKING, vydat jako 3.0.0.
+- b) Není BREAKING (oprava chyby), vydat jako 2.1.0; v changelogu
+  změny vyjmenovat v sekci „Changed“. ★
+
+Odpověď: B (2026-12-03)
+
+### Kolo 23 – po revizi implementace (reviewer + security, 2026-12-03)
+
+Opravy bez nového rozhodnutí: README a Boost skill nesmí slibovat, že po
+výjimce je tržba vždy odeslaná a job naplánovaný (neplatí u
+`SaleReopened`, obsazeného zámku a konečného výsledku); test „ostatní
+výjimky job vyhodí“ musí výjimku vyvolat v pokusu, ne už v
+`forSending()`.
+
+**Q93 – Výjimka z kontroly R44/R110 po pokusu, která nepochází
+z listeneru.** Implementace bere celou kontrolu lhůty po pokusu (i její
+podmíněný UPDATE razítka) jako součást eventů pokusu. Chyba databáze
+v tom UPDATE se tak chová jako výjimka z listeneru: job ji nahlásí
+a skončí úspěšně, ačkoli R113 říká, že ostatní výjimky job vyhodí.
+`eet:status` stejně tak nahlásí a přeskočí jakoukoli výjimku z kontroly
+lhůty (exit kód 1 jako dosud). Kdyby job takovou výjimku vyhodil, je
+další job už naplánovaný a worker s `tries > 1` by založil druhý řetěz
+(problém Q88).
+- a) Kontrola R44/R110 po pokusu je součást eventů pokusu; jakákoli její
+  výjimka se chová jako výjimka z listeneru. V `eet:status` je jakákoli
+  výjimka z kontroly lhůty neočekávaná výjimka podle R53 (`report()`,
+  pokračovat, exit 1). R113 a §9 se tak doplní, kód zůstane. ★
+- b) Rozlišit přesně: jen výjimka z listeneru; chyba UPDATE se z jobu
+  i z `eet:status` vyhodí (kód se změní, v jobu hrozí druhý řetěz).
+
+Odpověď: A (2026-12-03)
+
+**Q94 – Listenery běží pod zámkem R43, ale TTL s nimi nepočítá.**
+(security, nízké) TTL je `response_timeout_ms` + 30 s. Pomalý synchronní
+listener (SMTP, webhook) může zámek přetáhnout; souběžný job nebo
+`eet:resubmit` pak pošle další pokus a vzniknou dva řetězy jobů. Tržba se
+neztratí, EET opakované zaslání povoluje. README už doporučuje
+`ShouldQueue` listenery.
+- a) Ponechat a v README výslovně uvést, že synchronní listener tržby
+  běží pod zámkem s omezeným TTL. ★
+- b) Samostatné issue: eventy vyvolat až po uvolnění zámku (změna R113
+  a R40).
+
+Odpověď: A (2026-12-03)
+
+**Q95 – Každý běh `eet:resubmit` bez `--sale` přidá další řetěz jobů.**
+(security, nízké, existuje už před touto změnou) `scheduleAfter()`
+nehlídá, jestli už nějaký job pro tržbu čeká. Doporučený cron
+`eet:resubmit` tak při dlouhém výpadku EET přidá při každém běhu jeden
+řetěz; totéž `queue:retry` nad jobem ve `failed_jobs`.
+- a) Samostatné GitHub issue po mergi. ★
+- b) Řešit v tomto PR.
+
+Odpověď: A (2026-12-03)
+
+### Kolo 23 – druhé kolo revize implementace (reviewer + security, 2026-12-03)
+
+Opravy bez nového rozhodnutí: text chybového řádku R53 zapsán do
+specifikace (kód ho používá od R53), kritéria ho ověřují přesně; varianta
+s frontou `sync` pro `resubmit()`; README nesmí u pořadí eventů slibovat
+naplánování jobu; hlavička a §1 kontraktu doplněny o R113, Q91 a Q93.
+
+**Q96 – Selhání samotného `report()`.** (security, nízké, nejisté)
+`report()` v Laravelu vyhodí výjimku, když selže logger (plný disk),
+callback `reportable()` nebo metoda `report()` výjimky hostitele. V jobu
+je tou dobou další job už naplánovaný; job pak skončí výjimkou a worker
+s `tries > 1` ho zopakuje, takže vznikne druhý řetěz (jako Q88). Ve
+scheduleru by výjimka z `report()` nahradila výjimku z naplánování (Q91)
+a v `eet:status` by ukončila příkaz. Tržba se neztratí ani nezdvojí,
+jen přibudou opakovaná zaslání omezená `tries`.
+- a) Neřešit v tomto PR; přidat do issue k Q95 (řetězy jobů). ★
+- b) Obalit `report()` v jobu, scheduleru a příkazech do `try/catch`,
+  který chybu reportování spolkne.
+
+Odpověď: kompletně out of scope, jelikož je to velmi nepravděpodobné (2026-12-03)

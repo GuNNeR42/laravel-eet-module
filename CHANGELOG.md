@@ -1,6 +1,16 @@
 # Release Notes
 
-## [Unreleased](https://github.com/gunner42/laravel-eet-module/compare/v2.0.0...main)
+## [Unreleased](https://github.com/gunner42/laravel-eet-module/compare/v2.1.0...main)
+
+## [v2.1.0](https://github.com/gunner42/laravel-eet-module/compare/v2.0.0...v2.1.0) - 2026-12-03
+
+### Changed
+
+- An exception thrown by a host event listener no longer prevents scheduling the next `ResubmitSale` job (#10). After an attempt the package commits the result, dispatches the events, releases the sale lock, schedules the job and only then rethrows the first listener exception unchanged. The events after the failing one are skipped for that attempt; `SaleOverdue` and `SaleDeadlineApproaching` follow on the next check. If scheduling fails as well, the scheduling exception is thrown and the listener exception is reported.
+- `register()` and `reverse()` dispatch `SalePreflightWarned` after the attempt, following the status event, so the sale is no longer `Pending` in the listener and a throwing listener can no longer stop the sale from being sent. Validation warnings and `CertificateEicMismatch` arrive in one event. With a taken sale lock the event is dispatched right away and the sale stays `Pending` (#10).
+- `register()`, `reverse()` and `resubmit()` may throw a listener exception after the sale was stored and sent. Retry with the same data, which returns the stored sale, never with a new sequence number (#10).
+- The `ResubmitSale` job reports a listener exception and ends successfully, so a worker does not retry it and no second job chain is started; it no longer appears in `failed_jobs`. Other exceptions are still thrown (#10).
+- `eet:resubmit` and `eet:status` report a listener exception (and `eet:status` any exception of the overdue/deadline check), print `Sale {id} failed with an unexpected error; see the application log.`, continue with the other sales and exit with 1 (#10).
 
 ### Fixed
 

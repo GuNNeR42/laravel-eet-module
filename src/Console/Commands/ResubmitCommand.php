@@ -67,17 +67,22 @@ final class ResubmitCommand extends Command
     private function processUnconfirmed(Sale $sale, ResubmitUnconfirmedSale $resubmit, NotifyOverdueSale $notifyOverdue): void
     {
         try {
-            $attempt = $resubmit->handle($sale);
+            $result = $resubmit->handle($sale);
+
+            // a host listener exception is an unexpected exception (R113)
+            if ($result !== null && $result[1] !== null) {
+                throw $result[1];
+            }
+
+            $sale->refresh();
+            $notifyOverdue->handle($sale);
         } catch (Throwable $exception) {
             $this->unexpected($sale, $exception);
 
             return;
         }
 
-        $sale->refresh();
-        $notifyOverdue->handle($sale);
-
-        if ($attempt === null) {
+        if ($result === null) {
             $this->line("Sale {$sale->id} skipped ({$sale->status->label()}).");
 
             return;
@@ -96,10 +101,17 @@ final class ResubmitCommand extends Command
 
         try {
             $sale = $resubmit->handle($sale, $force);
+            $notifyOverdue->handle($sale);
         } catch (SaleLocked) {
             // another attempt is running: listed as skipped, the exit code is not affected (R53, R107)
-            $notifyOverdue->handle($sale->refresh());
             $this->line("Sale {$sale->id} skipped (locked by another attempt).");
+
+            try {
+                $notifyOverdue->handle($sale->refresh());
+            } catch (Throwable $exception) {
+                // a host listener exception still counts (R113)
+                $this->unexpected($sale, $exception);
+            }
 
             return;
         } catch (SaleNotReopenable $exception) {
@@ -112,8 +124,6 @@ final class ResubmitCommand extends Command
 
             return;
         }
-
-        $notifyOverdue->handle($sale);
 
         if ($sale->attempts()->count() === $attemptsBefore) {
             $this->line("Sale {$sale->id} skipped ({$sale->status->label()}).");
@@ -129,8 +139,9 @@ final class ResubmitCommand extends Command
     }
 
     /**
-     * An unexpected exception of one sale is reported, the other sales
-     * continue and the command exits with 1 (R53).
+     * An unexpected exception of one sale, also from a host listener, is
+     * reported, the other sales continue and the command exits with 1 (R53,
+     * R113).
      */
     private function unexpected(Sale $sale, Throwable $exception): void
     {

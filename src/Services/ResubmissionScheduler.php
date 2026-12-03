@@ -11,10 +11,13 @@ use Gunner42\LaravelEetModule\Jobs\ResubmitSale;
 use Gunner42\LaravelEetModule\Models\Sale;
 use Gunner42\LaravelEetModule\Models\SubmissionAttempt;
 use Illuminate\Contracts\Bus\Dispatcher;
+use Throwable;
 
 /**
  * Schedules the ResubmitSale job after a retryable outcome, after the commit
- * and the release of the lock (R40).
+ * and the release of the lock (R40). When scheduling fails after a listener
+ * exception, the listener exception is reported and the scheduling exception
+ * thrown (R113, Q91).
  */
 final class ResubmissionScheduler
 {
@@ -22,7 +25,20 @@ final class ResubmissionScheduler
 
     public function __construct(private readonly Dispatcher $dispatcher) {}
 
-    public function scheduleAfter(Sale $sale, SubmissionAttempt $attempt): void
+    public function scheduleAfter(Sale $sale, SubmissionAttempt $attempt, ?Throwable $listenerException = null): void
+    {
+        try {
+            $this->schedule($sale, $attempt);
+        } catch (Throwable $schedulingException) {
+            if ($listenerException !== null) {
+                report($listenerException);
+            }
+
+            throw $schedulingException;
+        }
+    }
+
+    private function schedule(Sale $sale, SubmissionAttempt $attempt): void
     {
         $sale->refresh();
 

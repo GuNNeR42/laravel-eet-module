@@ -156,7 +156,9 @@ if ($sale->hasValidConfirmationCode()) {
 }
 ```
 
-The result is never an exception: the sale is returned as `Confirmed`, `Verified`, `Rejected` or `Unconfirmed`. Unconfirmed sales are resubmitted by the queued `ResubmitSale` job with the configured backoff until the EET service confirms or rejects them. Registering the same data twice returns the existing sale.
+The result of the submission is not an exception: the sale is returned as `Confirmed`, `Verified`, `Rejected` or `Unconfirmed`. Unconfirmed sales are resubmitted by the queued `ResubmitSale` job with the configured backoff until the EET service confirms or rejects them. Registering the same data twice returns the existing sale.
+
+An exception thrown by one of your event listeners is passed on by `register()`, `reverse()` and `resubmit()`, and it may come after the sale was stored and sent. Any exception that is not a domain exception of this package may therefore come after the sale exists: retry with the same data (same sequence number and time), which returns the stored sale, never with a new sequence number. A listener exception also stops the other listeners of the same event, and a synchronous listener of a sale event runs while the sale's lock is held (TTL `response_timeout_ms` + 30 s), so implement mails, webhooks and other slow side effects as `ShouldQueue` listeners. The `ResubmitSale` job reports a listener exception and ends successfully; `eet:resubmit` and `eet:status` report it and exit with 1.
 
 `register()`, `reverse()` and `resubmit()` refuse to run inside an open database transaction of your application (`ActiveDatabaseTransaction`): a rollback would delete the record of a sale the EET service already accepted.
 
@@ -201,7 +203,7 @@ php artisan eet:verify CZ00000019 181 POKLADNA-1
 
 ### Events
 
-`SaleConfirmed`, `SaleVerified`, `SaleRejected`, `SaleUnconfirmed`, `SaleOverdue` (more than 48 h unconfirmed in production), `SaleDeadlineApproaching` (once per sale, `overdue.warn_before_hours` before the deadline; a sale first checked after the deadline only gets `SaleOverdue`), `SaleReopened` and `SalePreflightWarned` in `Gunner42\LaravelEetModule\Events`, dispatched after the database write is committed. Certificate renewal dispatches `CertificateRenewed` (`certificate`, `successor`, `renewal`) and `CertificateRenewalFailed` (`certificate`, `renewal`, `problem`), also after the commit; both use `SerializesModels`, so they can be queued.
+`SaleConfirmed`, `SaleVerified`, `SaleRejected`, `SaleUnconfirmed`, `SaleOverdue` (more than 48 h unconfirmed in production), `SaleDeadlineApproaching` (once per sale, `overdue.warn_before_hours` before the deadline; a sale first checked after the deadline only gets `SaleOverdue`), `SaleReopened` and `SalePreflightWarned` in `Gunner42\LaravelEetModule\Events`, dispatched after the database write is committed. After an attempt the order is: the status event, one `SalePreflightWarned` with all new local warnings, `SaleOverdue` or `SaleDeadlineApproaching`; then, after a retryable outcome and once the sale's lock is released, the resubmission is scheduled. Certificate renewal dispatches `CertificateRenewed` (`certificate`, `successor`, `renewal`) and `CertificateRenewalFailed` (`certificate`, `renewal`, `problem`), also after the commit; both use `SerializesModels`, so they can be queued.
 
 ### Artisan commands
 

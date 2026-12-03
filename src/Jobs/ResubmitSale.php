@@ -12,7 +12,9 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 /**
  * Resubmits an unconfirmed or stuck sale (R40–R43). Never reopens a
  * rejected sale (R64). Connection, queue and delay are plain properties read
- * by the bus, so dispatch_sync() runs the job in place.
+ * by the bus, so dispatch_sync() runs the job in place. A host listener
+ * exception is reported and the job ends successfully, so a worker never
+ * retries it outside the backoff (R113, Q88).
  */
 final class ResubmitSale implements ShouldQueue
 {
@@ -33,8 +35,14 @@ final class ResubmitSale implements ShouldQueue
 
         $sale = Sale::query()->find($this->saleId);
 
-        if ($sale instanceof Sale && $sale->isAwaitingResubmission()) {
-            $resubmit->handle($sale);
+        if (! $sale instanceof Sale || ! $sale->isAwaitingResubmission()) {
+            return;
+        }
+
+        $listenerException = $resubmit->handle($sale)[1] ?? null;
+
+        if ($listenerException !== null) {
+            report($listenerException);
         }
     }
 }
