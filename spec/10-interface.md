@@ -8,7 +8,8 @@
 > Pravidla: `R1–R18`, `R59–R60`, `R69–R70` v
 > `spec/11-poplatnik-a-certifikat.md`; `R19–R58`, `R61–R68`, `R71–R72`,
 > `R107–R111` v `spec/20-evidence-trzby.md`; `R90–R106` ve
-> `spec/12-obnova-certifikatu.md` (issue #2 v původním repu, nic z toho není BREAKING).
+> `spec/12-obnova-certifikatu.md` (issue #2 v původním repu, nic z toho není BREAKING);
+> `R112` v sekci 6 tohoto souboru (issue #11, oprava chyby, není BREAKING).
 >
 > **Verze 2.0.0** (issues #6–#8, Q77–Q82): **BREAKING** je jen chování
 > `resubmit()` při obsazeném zámku (R45, R107): místo vrácení tržby beze
@@ -155,6 +156,24 @@ nikdy neobsahují privátní klíč ani heslo (R15).
 
 Migrace jsou publikovatelné (tag `laravel-eet-module-migrations`). Všechny
 tabulky mají `id` (bigint) a `created_at`/`updated_at`.
+
+- **R112** – **Data nezávisle na továrně `Date` hostitele** (issue #11):
+  modely balíčku fungují stejně, ať hostitel továrnu dat nemění, nebo
+  v `boot()` zavolá `Date::use(CarbonImmutable::class)`. V tocích přes
+  facade (založení poplatníka, evidenční jednotky a pokladny, import
+  certifikátu, `register()`, `resubmit()`, `reverse()` a příkazy
+  `eet:resubmit`, `eet:status` a `eet:prune`) zápis ani čtení datových
+  atributů (včetně `created_at`/`updated_at`) nevyhodí výjimku a atribut
+  je vždy `CarbonImmutable` ve stejném okamžiku a v časové zóně aplikace
+  jako bez `Date::use()`. Pravidlo pokrývá výchozí továrnu a `Date::use()`
+  s třídou Carbonu; vlastní callable nebo `Carbon\Factory` s jinou časovou
+  zónou je volba hostitele (stejně jako u modelů Laravelu).
+  - Akceptace: s `Date::use(CarbonImmutable::class)` projde
+    `createTaxpayer()` a `register()` s fake odpovědí `confirmed`;
+    `created_at` poplatníka a `confirmed_at` tržby jsou `CarbonImmutable`
+    se stejnou hodnotou jako při zmrazeném `now()` bez `Date::use()`;
+    neúspěšný pokus a `resubmit()` uloží pokus s `sent_at` typu
+    `CarbonImmutable`. Testy továrnu po sobě vrátí (`Date::useDefault()`).
 
 ### `Taxpayer` → `eet_taxpayers`
 
