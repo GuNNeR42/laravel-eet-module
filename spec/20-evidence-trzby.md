@@ -713,8 +713,9 @@ systém EET nepotvrdí nebo neodmítne.
 - **R120** – README a Boost skill uvedou: stažení neplní evidenční
   povinnost a poplatník musí tržbu zaevidovat znovu (povinnost trvá i po
   48 h, P 6), typicky novou tržbou s aktuálním poplatníkem; zbytkové riziko
-  R117 (pád procesu uprostřed pokusu, kdy certifikát existoval, nezanechá
-  záznam; pokus, který přetáhne TTL zámku R43, může skončit odeslaným výsledkem až po stažení a stav zůstane `Withdrawn`, Q112 → A); storno
+  R117 (jakékoli selhání mezi odesláním a zápisem pokusu, např. pád procesu
+  nebo chyba databáze při zápisu pokusu, nezanechá záznam, ačkoli zpráva
+  mohla odejít; pokus, který přetáhne TTL zámku R43, může skončit odeslaným výsledkem až po stažení a stav zůstane `Withdrawn`, Q112 → A); storno
   stažené tržby zaeviduje zápornou tržbu bez kladné (Q105); `register()`
   se stejnými daty vrátí staženou tržbu a nic neodešle (R118), takže
   hostitel musí zkontrolovat vrácený stav a znovu evidovat jen s jiným

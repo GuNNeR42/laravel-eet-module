@@ -1828,3 +1828,15 @@ zpráva mohla do EET dojít; hostitel tržbu zaeviduje znovu. Pozdní
   `SaleUnconfirmed`, naplánuje se job).
 
 Odpověď: A (2026-12-05)
+
+### Kolo 24 – revize implementace (reviewer + security, 2026-12-05)
+
+Opravy bez nového rozhodnutí: R15 doplněno o `DeadlockException` ze
+savepointu R114 (Laravel ji uvnitř transakce hostitele vyhodí místo
+`QueryException` i s bindingy, tedy s PEM a šifrovaným klíčem); R120
+upřesněno, že zbytkové riziko Q103 zahrnuje každé selhání mezi odesláním
+a zápisem pokusu (i chybu databáze, nejen pád procesu), jde o tutéž třídu
+rizika; dočtení souběžně uloženého certifikátu po duplicitě zamykajícím
+čtením (MySQL REPEATABLE READ); podmínka R117 i v podmíněném zápisu
+`withdraw()`; drobné opravy README, Boost skillu a testů. Neprodukční
+zařazení certifikátu s nečitelnou politikou je podle R60 (Q100) záměrné.

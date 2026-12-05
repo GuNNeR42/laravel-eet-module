@@ -140,7 +140,12 @@ o odeslání vybere certifikát, kterým se datová zpráva podepíše.
   Platí i pro **zašifrovaný** klíč: selže-li zápis certifikátu do databáze
   (`QueryException`), výjimka se znovu vyhodí bez bindingů (stejné spojení
   a SQL, jako `previous` výjimka ovladače databáze, ne původní `QueryException`, jejíž zpráva bindingy obsahuje), aby se PEM ani šifrovaný klíč
-  nedostaly do zprávy výjimky (Q75).
+  nedostaly do zprávy výjimky (Q75). Totéž platí pro
+  `Illuminate\Database\DeadlockException`, kterou Laravel místo
+  `QueryException` vyhodí při chybě souběhu (deadlock, lock timeout) uvnitř
+  savepointu R114: znovu se vyhodí jako `DeadlockException` (třída zůstane,
+  aby retry hostitele fungoval), ale zpráva ani řetěz `previous`
+  neobsahují bindingy (security, Kolo 24).
 - **R69** – Uložený klíč, který nejde dešifrovat (např. po změně `APP_KEY`
   bez `APP_PREVIOUS_KEYS`), není kandidátem pro podpis (R16).
   `CashRegisterCertificate::isUsable(): bool` vrací `false`. Pokud tím
