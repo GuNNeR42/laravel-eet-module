@@ -26,7 +26,7 @@
 
 - No migration is needed.
 - Code that calls `Eet::resubmit()` must catch `NothingToResubmit`.
-- Production taxpayers need a production certificate; check `eet:status` for sales stuck on `CertificateUnavailable`.
+- Production taxpayers need a production certificate (`hasProductionPolicy()`). Without one, production sales stay `Unconfirmed` with `CertificateUnavailable` attempts until one is imported; `eet:status` lists them once they are overdue.
 
 ## [v2.1.0](https://github.com/gunner42/laravel-eet-module/compare/v2.0.0...v2.1.0) - 2026-12-03
 
