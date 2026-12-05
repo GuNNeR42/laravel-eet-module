@@ -10,7 +10,6 @@ use Gunner42\LaravelEetModule\Events\SaleWithdrawn;
 use Gunner42\LaravelEetModule\Exceptions\SaleLocked;
 use Gunner42\LaravelEetModule\Exceptions\SaleNotWithdrawable;
 use Gunner42\LaravelEetModule\Models\Sale;
-use Gunner42\LaravelEetModule\Models\SubmissionAttempt;
 use Gunner42\LaravelEetModule\Services\ConfigurationValidator;
 use Gunner42\LaravelEetModule\Services\DatabaseTransactionGuard;
 use Gunner42\LaravelEetModule\Services\SaleLock;
@@ -53,10 +52,7 @@ final class WithdrawSale
                 ->whereKey($sale->id)
                 ->where('status', SaleStatus::Unconfirmed->value)
                 ->whereHas('attempts')
-                ->whereDoesntHave('attempts', static function (Builder $attempts): void {
-                    /** @var Builder<SubmissionAttempt> $attempts */
-                    $attempts->where('outcome', '!=', AttemptOutcome::CertificateUnavailable->value);
-                })
+                ->whereDoesntHave('attempts', static fn (Builder $attempts): Builder => $attempts->where('outcome', '!=', AttemptOutcome::CertificateUnavailable->value))
                 ->update(['status' => SaleStatus::Withdrawn->value, 'updated_at' => now()]);
 
             if ($updated !== 1) {
