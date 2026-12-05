@@ -1,8 +1,8 @@
 # 11 – Poplatník, evidenční jednotky, pokladní zařízení a pokladní certifikát
 
-> Stav: návrh · Verze: 0.3 · Navazuje na: `spec/00-brief.md`,
-> `spec/01-eet-2-0-fakta.md`, `spec/10-interface.md`, odpovědi Q1–Q4 a
-> Q16–Q33 v `spec/99-open-questions.md`
+> Stav: návrh · Verze: 0.4 · Navazuje na: `spec/00-brief.md`,
+> `spec/01-eet-2-0-fakta.md`, `spec/10-interface.md`, odpovědi Q1–Q4,
+> Q16–Q33 a Q99–Q100 (issues #14, #17) v `spec/99-open-questions.md`
 
 ## Účel
 
@@ -95,19 +95,42 @@ o odeslání vybere certifikát, kterým se datová zpráva podepíše.
   k souboru se **neukládá**. `[zdroj: CA; Q3]`
 - **R13** – Opakovaný import certifikátu se stejným otiskem pro téhož
   poplatníka nic nového nezaloží a vrátí existující záznam.
+- **R114** – **Transakce hostitele po duplicitě** (Q99 → A, issue #17):
+  `createTaxpayer()`, `createRegistrationUnit()`, `createCashRegister()`
+  a `importCertificate()` smí hostitel volat uvnitř své databázové
+  transakce (R72 pro ně neplatí). Zápis záznamu proběhne ve vlastním
+  savepointu. Když zápis narazí na unikátní index (souběžný proces mezitím
+  uložil stejný záznam), vrátí se jen tento savepoint:
+  - `createTaxpayer()`, `createRegistrationUnit()` a `createCashRegister()`
+    vyhodí `DuplicateTaxpayer`, `DuplicateRegistrationUnit`, resp.
+    `DuplicateCashRegister` (R2, R4, R7);
+  - `importCertificate()` vrátí souběžně uložený záznam (R13);
+  - transakce hostitele zůstane otevřená na stejné úrovni a použitelná,
+    i na databázi, která po chybě ruší celou transakci (PostgreSQL).
+    Zápisy hostitele před voláním zůstanou zachované.
+
+  Mimo transakci hostitele se chování nemění.
 - **R14** – CN certifikátu se nemusí shodovat s EIČ poplatníka. Systém EET
   na neshodu reaguje jen varováním 1 a v případě změny EIČ je neshoda
   legitimní. Import se kvůli ní neodmítne (Q21b → A). Neshoda se při
   odeslání projeví jako lokální varování `CertificateEicMismatch` (R62).
   `[zdroj: R 3.3.3.5, P 1.5]`
-- **R60** – Balíček **neurčuje** prostředí certifikátu a nekontroluje, zda
-  certifikát odpovídá prostředí tržby (Q24). Prostředí určuje jen hostitelská
-  aplikace přes prostředí poplatníka (R59). Nesoulad (např. playground
-  certifikát u poplatníka v produkci) vyhodnotí systém EET. Typicky vrátí
-  chybu 4 (neplatný podpis) a tržba skončí `Rejected` (R33). Důvod: politiky
-  (OID) testovacích certifikátů nejsou spolehlivě zdokumentované (PG uvádí
-  `…10.4…`, skutečné certifikáty mají `…10.2.102.0.1`).
-  `[zdroj: PROD 3.1.2, PG 3.1.5, 01-fakta kap. 5]`
+- **R60** – **Prostředí certifikátu** (Q100 → A, issue #14; nahrazuje
+  Q24): certifikát je **produkční**, když `hasProductionPolicy()` vrací
+  `true` (politika `1.2.203.19122063.10.1.…`, definice v
+  `spec/12-obnova-certifikatu.md`, Pojmy). Každý jiný certifikát je
+  **neprodukční** a patří do `playground`. Politiky testovacích
+  certifikátů balíček nerozlišuje (PG uvádí `…10.4…`, skutečné mají
+  `…10.2.102.0.1`), stačí mu produkční politika.
+  - Pro podpis se použije jen certifikát prostředí, do kterého zpráva jde:
+    u tržby prostředí tržby (snímek R23), u `verifyConnection()` aktuální
+    prostředí poplatníka (R47). Produkční klíč se tak nikdy nepošle do
+    playgroundu a playground certifikát do produkce (R16).
+  - Import certifikát jiného prostředí přijme (hostitel ho smí nahrát
+    před `changeEnvironment()`); prostředí si zjistí přes
+    `hasProductionPolicy()`. Prostředí poplatníka se importem nemění.
+
+  `[zdroj: R 2.2.2, PROD 3.1.2, PG 3.1.5, 01-fakta kap. 5]`
 - **R15** – Privátní klíč, obsah importovaného souboru ani heslo se nikdy
   neobjeví v logu, ve zprávě výjimky, ve stack trace, v eventu, v uloženém
   XML ani v serializaci modelu (`toArray()`/`toJson()`). Všechny parametry
@@ -128,10 +151,12 @@ o odeslání vybere certifikát, kterým se datová zpráva podepíše.
 
 - **R16** – Certifikát se vybírá **v okamžiku každého pokusu o odeslání**
   (podepisuje se certifikátem platným při odeslání, ne při přijetí tržby).
-  Kandidátem je každý platný a použitelný (R69) certifikát poplatníka tržby;
-  na prostředí se nehledí (R60). Pořadí výběru (Q17a → A, Q17b → A):
+  Kandidátem je každý platný a použitelný (R69) certifikát poplatníka tržby,
+  jehož prostředí odpovídá prostředí zprávy (R60). Pořadí výběru (Q17a → A,
+  Q17b → A):
   1. certifikát připnutý k pokladnímu zařízení, pokud je kandidátem;
-     když není (vypršel, nejde dešifrovat), pokračuje se krokem 2;
+     když není (vypršel, nejde dešifrovat, je jiného prostředí), pokračuje
+     se krokem 2;
   2. jinak kandidát z certifikátů poplatníka, přičemž **přednost mají
      certifikáty s CN = EIČ poplatníka** (Q32 → A); mezi nimi rozhoduje
      nejpozdější `validTo`, při shodě později importovaný (vyšší `id`).
@@ -185,7 +210,11 @@ o odeslání vybere certifikát, kterým se datová zpráva podepíše.
 | Špatné heslo k `.p12` | `InvalidCertificate` / `Unreadable` | R10 |
 | Certifikát, který vyprší právě teď (`validTo == now()`) | import projde, při výběru je platný | R10, R16 |
 | Dva platné certifikáty, připnutý vypršel | použije se platný s CN = EIČ poplatníka a nejpozdějším `validTo`; s jiným CN jen když jiný není | R16 |
-| Poplatník přepnut do produkce, má jen playground certifikát | certifikát se použije, EET vrátí chybu 4, tržba `Rejected` | R16, R60, R33 |
+| Poplatník přepnut do produkce, má jen playground certifikát | certifikát se nepoužije, pokus `CertificateUnavailable` (opakuje se); po importu produkčního certifikátu další pokus odejde | R16, R60 |
+| Produkční poplatník má produkční certifikát a playground certifikát s pozdějším `validTo` | podepisuje se produkčním | R16, R60 |
+| Připnutý certifikát je playground, tržba je produkční | připnutý se přeskočí, použije se produkční kandidát poplatníka | R16, R60 |
+| Playground tržba, poplatník má jen produkční certifikát | `CertificateUnavailable` | R16, R60 |
+| Souběžné založení poplatníka se stejným EIČ uvnitř transakce hostitele | `DuplicateTaxpayer`, transakce hostitele použitelná | R114 |
 | Žádný platný certifikát poplatníka (jiný poplatník platný má) | pokus `CertificateUnavailable` | R16 |
 | Klíč nejde dešifrovat po změně `APP_KEY` | certifikát se přeskočí, případně `CertificateUnavailable` | R69 |
 | Stejný soubor importovaný dvakrát | jeden záznam | R13 |
@@ -262,7 +291,10 @@ tabulky `eet_taxpayers`, `eet_registration_units`, `eet_cash_registers` a
 - [ ] Výběr certifikátu: připnutý platný > platný s nejpozdějším `validTo` (při shodě vyšší `id`) > `CertificateUnavailable`; certifikát jiného poplatníka se nepoužije nikdy (čas zmrazen přes `travelTo`). `[R16]`
 - [ ] Poplatník CZ00000019 má certifikát s CN `CZ00000019` (validTo 2027-05-14) a později importovaný certifikát s CN `CZ683555118` (validTo 2027-12-31): podepisuje se prvním; po vypršení prvního se použije druhý a tržba dostane lokální varování `CertificateEicMismatch`. `[R16, R14]`
 - [ ] `createTaxpayer()` bez prostředí použije `default_environment`; `changeEnvironment()` neovlivní existující tržby. `[R59]`
-- [ ] Výběr certifikátu nezohledňuje prostředí: u poplatníka v produkci se použije i jediný platný playground certifikát. Testy s playground certifikáty mrazí čas před 14. 5. 2027. `[R16, R60]`
+- [ ] Výběr certifikátu podle prostředí: produkční tržba s jediným platným playground certifikátem poplatníka skončí pokusem `CertificateUnavailable` a nic neodešle; produkční tržba s produkčním certifikátem (vlastní testovací CA s politikou `…10.1.…`) a playground certifikátem s pozdějším `validTo` se podepíše produkčním; připnutý playground certifikát se u produkční tržby přeskočí; playground tržba s jediným produkčním certifikátem skončí `CertificateUnavailable`. Rozhoduje prostředí tržby, ne aktuální prostředí poplatníka (tržba vzniklá v playgroundu se po `changeEnvironment(Production)` dál podepisuje playground certifikátem). `verifyConnection()` vybírá podle aktuálního prostředí poplatníka. Testy s playground certifikáty mrazí čas před 14. 5. 2027. `[R16, R60]`
+- [ ] Import produkčního certifikátu k playground poplatníkovi (a naopak) projde a prostředí poplatníka nezmění. `[R60]`
+- [ ] Uvnitř `DB::transaction()` hostitele: souběžný proces uloží poplatníka se stejným EIČ až po kontrole existence (simulováno vložením záznamu po dotazu balíčku na existenci a před jeho zápisem, mimo savepoint balíčku: např. `DB::listen`, který po prvním dotazu na existenci vloží duplicitní řádek; řádek tak zůstane po návratu savepointu): `createTaxpayer()` vyhodí `DuplicateTaxpayer`, `DB::transactionLevel()` je stejná jako před voláním, během volání se otevřel a vrátil savepoint (eventy `TransactionBeginning` a `TransactionRolledBack`), další dotaz v transakci projde a po commitu hostitele zůstane zapsaný i záznam, který hostitel uložil před voláním. Totéž pro `createRegistrationUnit()` (`DuplicateRegistrationUnit`) a `createCashRegister()` (`DuplicateCashRegister`). `[R114]`
+- [ ] Uvnitř `DB::transaction()` hostitele: souběžný import téhož certifikátu (simulovaný stejně: řádek se stejným otiskem vložený po prvním dotazu R13 na existující záznam) vede k tomu, že `importCertificate()` vrátí souběžně uložený záznam bez výjimky a transakce hostitele zůstane na stejné úrovni. `[R114, R13]`
 - [ ] `RegistrationUnit::hasDisFormat()` vrací `true` pro `181`, `false` pro `5` a `185`. `[R5]`
 - [ ] Config klíče `certificate.*` balíček nečte (nastavení nemá vliv na výběr). `[R17]`
 - [ ] Certifikát se zašifrovaným klíčem pod jiným `APP_KEY` má `isUsable() = false` a výběr ho přeskočí. `[R69]`
@@ -273,6 +305,10 @@ tabulky `eet_taxpayers`, `eet_registration_units`, `eet_cash_registers` a
 - [ ] Nešifrovaný PEM se importuje i s `--no-interaction` bez hesla; `.p12` s `--no-interaction` bez `--password-stdin` skončí kódem 1; certifikát s CN `TEST` bez `--taxpayer` skončí kódem 1. `[R18]`
 
 ## Mimo rozsah
+
+- Varování v `eet:status` u poplatníka bez certifikátu jeho prostředí
+  (tržby skončí `CertificateUnavailable` a po lhůtě je ohlásí R44/R54).
+- CI s PostgreSQL (Q99 → A): R114 se testuje na SQLite přes savepoint.
 
 - Automatizovaná obnova certifikátu přes CA EET API: `spec/12-obnova-certifikatu.md`.
 - Generátor CSV evidenčních jednotek pro DIS+ (issue #1) a další údaje

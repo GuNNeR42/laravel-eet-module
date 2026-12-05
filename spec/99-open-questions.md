@@ -1617,3 +1617,214 @@ jen přibudou opakovaná zaslání omezená `tries`.
   který chybu reportování spolkne.
 
 Odpověď: kompletně out of scope, jelikož je to velmi nepravděpodobné (2026-12-03)
+
+## Kolo 24 – issues #14–#19 z hostitelské aplikace (2026-12-05)
+
+Architekt ověřil každé issue proti kódu, specifikaci a dokumentaci MF ČR
+(Popis rozhraní v1.2, PG/PROD, CA). Shrnutí:
+
+| Issue | Ověření | Doménově |
+|---|---|---|
+| #14 výběr certifikátu podle prostředí | Chování popsané v issue je pravdivé, ale **vědomé** (R60, Q24). Nově: test „OID `…10.1.` = produkce“ je spolehlivý (už ho používá obnova R90) a rozhodne oba směry. Škoda je reálná: produkční tržba podepsaná playground certifikátem skončí nejspíš kódem 4 → `Rejected`. Znovuotevření (R64) vybere znovu tentýž certifikát, takže tržba neodejde, dokud hostitel certifikát nesmaže. | oprávněné, změna Q24 |
+| #15 signál „volání neprovedlo pokus“ | Pravda. R45/R107 berou zámek před kontrolou stavu a tržbu `Confirmed`/`Verified`/čerstvou `Pending` vrátí beze změny a bez signálu. U `register()` (R26) totéž. | oprávněné (UX/audit hostitele, EET se netýká) |
+| #16 dohledání tržby napříč prostředími | Chování je vědomé (R26, Q10) a **doménově správné**: POK z playgroundu není platný a povinnost evidence nesplňuje (R 2.2.2). Tržbu z playgroundu je po přepnutí do produkce naopak nutné odeslat znovu. Opačný směr (produkce → playground) je vývojářský scénář. Tržbu podle identity hostitel najde přes veřejný model `Sale` (sloupce jsou kontrakt, 10-interface §6). Pozn.: issue používá „DIČ“ a „provozovna“, v EET 2.0 jde o EIČ a evidenční jednotku. | neoprávněné jako chyba |
+| #17 `Create*` bez savepointu | Pravda (PostgreSQL po chybě zruší celou transakci). Týká se i `ImportCertificate` (R13): po souběžném importu se existující záznam dohledává ve zrušené transakci, takže místo něj vyletí `QueryException`. | oprávněné, chyba |
+| #18 stažení neodeslané tržby | Pravda: tržbu se snímkem (R23), ke které nikdy nebude certifikát, nejde zastavit a založení nové hrozí dvojí evidencí. Doménově v pořádku, pokud ze tržby **prokazatelně** nic neodešlo; poplatník pak musí tržbu zaevidovat znovu (povinnost trvá i po 48 h, P 6). | oprávněné, nová funkce |
+| #19 `sanitize()` maže diakritiku | **Neplatí.** R 3.1, 3.4.2.6 a 3.5.2.4: texty chyb a varování jsou jen ASCII 9, 10, 13, 32–126, „textový popis chyby nepoužívá diakritiku“, max. 100 znaků; seznam chyb (3.5.4) to opakuje. Příklady z issue („Neplatný podpis SOAP zprávy“) ve skutečnosti zní „Neplatny podpis SOAP zpravy“. `substr()` nad ASCII nic nerozřízne. | neoprávněné |
+
+**Q97 – #19 diakritika v textech EET.**
+- a) Zavřít jako neplatné s odkazem na R 3.1/3.4.2.6/3.5.2.4; R65 beze změny. ★
+- b) Přesto zachovávat písmena UTF-8 (`\p{L}` …, `mb_substr`) pro případ, že EET dokumentaci poruší.
+
+Odpověď: A
+
+**Q98 – #16 tržba napříč prostředími.**
+- a) Zavřít jako chování podle R26/Q10; do README (implementer) přidat
+  ukázku, jak najít tržbu podle identity přes `Sale::query()` bez ohledu na
+  prostředí. README zároveň doporučí: před ostrým provozem ověřit spojení
+  v produkci přes `eet:verify` / `Eet::verifyConnection()` (ověřovací mód,
+  nic se neukládá ani neeviduje, R47, R55) a po přepnutí do produkce
+  nevolat znovu `register()` pro tržby, které vznikly v playgroundu (po
+  `changeEnvironment()` se samy znovu neodešlou, R23, R59; nové volání by
+  ale založilo závaznou tržbu v produkci). Specifikace se nemění. ★
+- b) Nová metoda `Eet::findSale(CashRegister, SaleData): ?Sale` napříč
+  prostředími.
+- c) `register()` vyhodí výjimku, když tržba existuje v jiném prostředí
+  (rozporuje R26/Q10 a zablokuje legitimní přechod playground → produkce).
+
+Odpověď: A
+
+**Q99 – #17 test savepointu.** Nové pravidlo R114: `createTaxpayer`,
+`createRegistrationUnit`, `createCashRegister` a `importCertificate`
+uvnitř transakce hostitele vrátí po porušení unikátního indexu jen vlastní
+savepoint; transakce hostitele zůstane použitelná (`Duplicate*` resp.
+existující certifikát podle R13). CI má jen SQLite, které transakci po
+chybě nezruší, takže samotnou chybu PostgreSQL test nezopakuje.
+- a) Testovat na SQLite: souběžný duplikát (vložený těsně před insertem)
+  uvnitř `DB::transaction()` hostitele → `Duplicate*`, úroveň transakce se
+  nezmění, savepoint se otevřel a vrátil (eventy transakce). ★
+- b) Přidat do CI lane s PostgreSQL (devops, změna `spec/05`, služba
+  v workflow).
+
+Odpověď: A
+
+**Q100 – #14 prostředí certifikátu (mění Q24/R60).** Rozhoduje jen
+`hasProductionPolicy()` (OID `1.2.203.19122063.10.1.…`), playground OID
+není potřeba znát.
+- a) Kandidátem pro podpis (R16, i připnutý certifikát) je jen certifikát,
+  jehož politika odpovídá prostředí **tržby** (produkční politika ⇔
+  `production`). Když žádný nezbude, pokus skončí `CertificateUnavailable`
+  (opakuje se, není konečný). Import se nemění: certifikát jiného prostředí
+  přijme (hostitel ho smí nahrát před `changeEnvironment`), hostitel si
+  nesoulad zjistí `hasProductionPolicy()`. Produkční klíč se tak nikdy
+  nepošle do playgroundu. ★
+- b) Shodné certifikáty jen upřednostnit, nesoulad použít, když jiný
+  není (produkce s jediným playground certifikátem dál skončí `Rejected`).
+- c) Ponechat R60 (Q24) a issue zavřít.
+
+Odpověď: A
+
+**Q101 – #15 signál, že volání provedlo pokus.**
+- a) `resubmit()` vyhodí novou výjimku `NothingToResubmit` (nese `saleId`
+  a stav), když pod zámkem zjistí, že není co odeslat. **BREAKING** (R107
+  dnes říká „vrátí beze změny a bez výjimky“). `register()` beze změny.
+- b) Bez změny návratového typu: vrácená instance `Sale` nese, jaký pokus
+  provedlo právě toto volání, po vzoru Eloquent `wasRecentlyCreated`
+  (např. `Sale::attemptOfCall(): ?SubmissionAttempt`, neukládá se, každé
+  volání `register()`/`reverse()`/`resubmit()` ji přepíše). `null` = volání
+  nic nezkusilo (R26, `Confirmed`, `Verified`, čerstvá `Pending`).
+  Neodeslaný pokus (`CertificateUnavailable`) se pozná `wasSent()`. ★
+- c) Nové metody s výsledkovým objektem (`resubmitWithResult()` …).
+
+Odpověď: A
+
+**Q102 – #18 stažení tržby: API.** `Eet::withdraw(Sale $sale): Sale`
+(a akce `WithdrawSale`) běží pod zámkem R43 (obsazený → `SaleLocked`).
+Nový koncový stav `SaleStatus::Withdrawn` a event `SaleWithdrawn`. Stažená
+tržba se už nikdy neodesílá (job, `eet:resubmit`, `resubmit()` ji vrátí
+beze změny), nepočítá se do `isOverdue()`, `overdue()`,
+`deadlineWithin()` ani `eet:status` a nevyvolá `SaleOverdue`
+/`SaleDeadlineApproaching`. Tržbu, kterou stáhnout nejde, odmítne výjimka:
+- a) `SaleNotWithdrawable` (obdoba `SaleNotReopenable`). ★
+- b) `SaleAlreadySent` (název z issue).
+
+Artisan příkaz pro stažení se nepřidává (issue ho nežádá).
+
+Odpověď: A + artisan příkaz
+
+**Q103 – #18 kdy je tržba „prokazatelně neodeslaná“.** Pokus se do
+databáze zapíše až po síťovém volání (R28 platí jen pro tržbu), takže pád
+procesu mezi odesláním a zápisem pokusu nezanechá stopu.
+- a) Stáhnout jde jen tržbu `Unconfirmed`, která má aspoň jeden pokus
+  a všechny její pokusy mají `wasSent() = false` (`CertificateUnavailable`),
+  při volném zámku. `Pending` bez pokusu (pád před prvním pokusem nebo
+  během něj) stáhnout nejde. Zbytkové riziko: pád uprostřed pokusu, kdy
+  certifikát existoval; README to uvede. ★
+- b) Jako a) a navíc před síťovým voláním zapsat značku „odesílá se“;
+  tržba se značkou bez záznamu pokusu stáhnout nejde (změna schématu
+  a R28).
+
+Odpověď: A
+
+**Q104 – #18 `register()` se stejnými daty po stažení.**
+- a) Platí R26 beze změny: ve stejném prostředí vrátí staženou tržbu
+  (stav `Withdrawn`), nic nového neuloží ani neodešle. Novou evidenci
+  umožní jen změněné EIČ, prostředí nebo pořadové číslo (jako v issue). ★
+- b) Stažená tržba se do R26/R27 nepočítá a vznikne nová (změna
+  unikátních indexů).
+
+Odpověď: A
+
+**Q105 – #18 storno stažené tržby.** R49 stav originálu nekontroluje.
+Storno stažené tržby by zaevidovalo zápornou tržbu bez kladné.
+- a) Ponechat R49 (stejně jako u `Rejected` originálu je to odpovědnost
+  hostitele), README upozorní. ★
+- b) `reverse()` staženého originálu vyhodí novou výjimku a nic neuloží.
+
+Odpověď: A
+
+**Q106 – Verze vydání.** #17 je oprava, #14 mění chování výběru (produkční
+tržba s jediným playground certifikátem skončí `Unconfirmed` místo
+`Rejected`), #15 (b) a #18 přidávají API. Nový případ `SaleStatus::Withdrawn`
+rozbije `match` hostitele bez `default` jen u tržby, kterou hostitel sám
+stáhl.
+- a) 2.2.0, změny vyjmenovat v changelogu („Added“, „Changed“, „Fixed“). ★
+- b) 3.0.0 (BREAKING kvůli novému stavu tržby).
+
+Odpověď: A
+
+### Kolo 24 – doplňující otázky k odpovědím (2026-12-05)
+
+**Q107 – Verze vs. Q101 → A.** Q106 (→ 2.2.0) počítal s Q101 b. Výjimka
+`NothingToResubmit` mění chování `resubmit()` u tržby `Confirmed`,
+`Verified` a čerstvé `Pending` (dnes návrat bez výjimky, R107), tedy
+**BREAKING**. U `SaleLocked` (Q77) to vedlo na 2.0.0.
+- a) Vydat jako 3.0.0. ★
+- b) Přesto 2.2.0, v changelogu označit jako BREAKING (porušuje SemVer).
+- c) Změnit Q101 na b) a zůstat u 2.2.0.
+
+Odpověď: B (2026-12-05)
+
+**Q108 – Artisan příkaz pro stažení (Q102 → A + příkaz).**
+- a) `eet:withdraw {sale}` (jedno ID). Vypíše údaje tržby a vyžádá si
+  potvrzení; `--force` potvrzení přeskočí (konvence Laravelu), bez
+  interaktivního vstupu a bez `--force` nic neudělá. Exit kód `0` = tržba
+  stažená; `1` = neexistující ID, `SaleNotWithdrawable`, `SaleLocked` nebo
+  nepotvrzeno. ★
+- b) Jako a), ale bez potvrzení.
+- c) `eet:withdraw {--sale=*}` pro více tržeb (jako `eet:resubmit`).
+
+Odpověď: A (2026-12-05)
+
+### Kolo 24 – revize specifikace (reviewer, 2026-12-05)
+
+Opravy bez nového rozhodnutí: přesný text otázky a výpisu `eet:withdraw`
+a řádku přeskočené tržby v `eet:resubmit`; simulace souběžné duplicity
+mimo savepoint balíčku (R114); testy podpisu produkčních tržeb certifikátem
+testovací CA s politikou `…10.1.…`; R120 doplněn o důsledek Q104; R68
+v kontraktu `withdraw()`.
+
+**Q109 – Doplňky architekta nad rámec odpovědí.** Jsou to veřejný
+kontrakt, proto ke schválení: `Sale::isWithdrawable()` (R117), factory
+stavy `unsent()` a `withdrawn()`, R72 i pro `withdraw()` (rollback hostitele
+by stažení vrátil, zatímco job mezitím tržbu vidí nepotvrzenou), výběr
+certifikátu u `verifyConnection()` podle aktuálního prostředí poplatníka
+(R60, R47), pořadí commit → `SaleWithdrawn` → uvolnění zámku (R116,
+obdoba R113) a `eet:withdraw` u tržby, kterou stáhnout nejde, skončí bez
+dotazu (R119).
+- a) Schválit vše. ★
+- b) Schválit s výjimkami (vypsat).
+
+Odpověď: A (2026-12-05)
+
+**Q110 – `resubmit()` stažené tržby.** Text Q102 říkal „`resubmit()` ji
+vrátí beze změny“, Q101 → A ale zavádí `NothingToResubmit` pro tržbu, kterou
+není co odeslat.
+- a) `NothingToResubmit` se stavem `withdrawn` (jednotně s Q101). ★
+- b) Vrátit beze změny bez výjimky (výjimka z R115).
+
+Odpověď: A (2026-12-05)
+
+**Q111 – Stažená tržba v `eet:status`.** Q102: „nepočítá se do
+`eet:status`“.
+- a) Objeví se jen v počtech podle stavu (R54 vypisuje všechny stavy), ne
+  ve výpisech problémů a nemá vliv na exit kód. ★
+- b) Nevypíše se vůbec, ani v počtech.
+
+Odpověď: A (2026-12-05)
+
+**Q112 – Pokus delší než TTL zámku.** (reviewer, doménové) Když pokus
+přetáhne TTL zámku R43 (`response_timeout_ms` + 30 s; např. zaseknutá
+databáze při zápisu výsledku), `withdraw()` zámek získá, vidí jen pokusy
+`CertificateUnavailable` a tržbu stáhne. Pozdní pokus pak zapíše odeslaný
+`Timeout`/`TransportError`, ale stav zůstane `Withdrawn` (R67), ačkoli
+zpráva mohla do EET dojít; hostitel tržbu zaeviduje znovu. Pozdní
+`Potvrzeni` stažení zvrátí už teď (R67).
+- a) Jen uvést v README vedle rizika pádu procesu (R120). ★ (vyžaduje
+  souběh dvou nepravděpodobných událostí: chybějící certifikát a vzápětí
+  dostupný certifikát s pokusem přes TTL)
+- b) Nové pravidlo: odeslaný pokus jiný než `Confirmed`, jehož výsledek se
+  zapisuje do stažené tržby, ji vrátí do `Unconfirmed` (event
+  `SaleUnconfirmed`, naplánuje se job).
+
+Odpověď: A (2026-12-05)

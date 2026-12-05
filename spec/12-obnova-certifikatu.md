@@ -14,7 +14,8 @@ aby hostitelská aplikace nepřestala podepisovat datové zprávy.
 
 - **Produkční certifikát**: certifikát, jehož rozšíření `certificatePolicies`
   obsahuje OID začínající `1.2.203.19122063.10.1.` (Q52). Jen ten se
-  obnovuje. Jinde (R60) balíček prostředí certifikátu dál neurčuje.
+  obnovuje. Stejná definice určuje prostředí certifikátu při výběru
+  pro podpis (R60).
 - **Okno obnovy**: certifikát je platný (`validFrom ≤ now() ≤ validTo`)
   a `validTo − now() ≤ renewal.days_before_expiry` dní (Q54).
 - **Obnova** (`CertificateRenewal`): záznam o jedné žádosti o následný
