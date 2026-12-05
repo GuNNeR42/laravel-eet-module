@@ -9,6 +9,7 @@ use Gunner42\LaravelEetModule\Events\SaleRejected;
 use Gunner42\LaravelEetModule\Events\SaleReopened;
 use Gunner42\LaravelEetModule\Events\SaleUnconfirmed;
 use Gunner42\LaravelEetModule\Events\SaleVerified;
+use Gunner42\LaravelEetModule\Exceptions\NothingToResubmit;
 use Gunner42\LaravelEetModule\Facades\Eet;
 use Gunner42\LaravelEetModule\Jobs\ResubmitSale;
 use Gunner42\LaravelEetModule\Models\Sale;
@@ -29,18 +30,17 @@ beforeEach(function (): void {
     Queue::fake();
 });
 
-it('sends nothing more for a confirmed or verified sale, neither through resubmit(), the job nor the command [R38]', function (string $mode): void {
+it('sends nothing more for a confirmed or verified sale, neither through resubmit(), the job nor the command [R38, R115]', function (string $mode): void {
     config()->set('laravel-eet-module.mode', $mode);
     Eet::fake();
     $sale = register(cashRegister());
 
-    $returned = Eet::resubmit(freshSale($sale));
+    expect(fn (): Sale => Eet::resubmit(freshSale($sale)))->toThrow(NothingToResubmit::class);
     dispatch_sync(new ResubmitSale((int) $sale->getKey()));
     $this->artisan('eet:resubmit')->run();
     $this->artisan('eet:resubmit', ['--sale' => [(string) $sale->getKey()]])->run();
 
-    expect($returned->status)->toBe($mode === 'live' ? SaleStatus::Confirmed : SaleStatus::Verified)
-        ->and(freshSale($sale)->status)->toBe($returned->status)
+    expect(freshSale($sale)->status)->toBe($mode === 'live' ? SaleStatus::Confirmed : SaleStatus::Verified)
         ->and(attemptsOf($sale))->toHaveCount(1);
     Eet::assertSentCount(1);
 })->with(['live', 'verification']);

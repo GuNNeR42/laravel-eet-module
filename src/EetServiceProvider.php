@@ -10,6 +10,7 @@ use Gunner42\LaravelEetModule\Console\Commands\RenewCertificateCommand;
 use Gunner42\LaravelEetModule\Console\Commands\ResubmitCommand;
 use Gunner42\LaravelEetModule\Console\Commands\StatusCommand;
 use Gunner42\LaravelEetModule\Console\Commands\VerifyCommand;
+use Gunner42\LaravelEetModule\Console\Commands\WithdrawCommand;
 use Illuminate\Support\ServiceProvider;
 
 class EetServiceProvider extends ServiceProvider
@@ -54,6 +55,7 @@ class EetServiceProvider extends ServiceProvider
             ResubmitCommand::class,
             StatusCommand::class,
             PruneCommand::class,
+            WithdrawCommand::class,
         ]);
     }
 }

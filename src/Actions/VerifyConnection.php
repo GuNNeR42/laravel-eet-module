@@ -30,7 +30,8 @@ use SensitiveParameter;
 
 /**
  * Sends a message in verification mode to the current environment of the
- * taxpayer; stores nothing and dispatches no event (R47).
+ * taxpayer, signed with a certificate of that environment; stores nothing
+ * and dispatches no event (R47, R60).
  */
 final class VerifyConnection
 {
@@ -74,6 +75,7 @@ final class VerifyConnection
             $xml = $this->certificates->withCertificate(
                 $taxpayer,
                 $cashRegister,
+                $environment,
                 fn (CashRegisterCertificate $selected, #[SensitiveParameter] OpenSSLAsymmetricKey $key): string => $this->signer->sign($this->builder->envelope($header, $data), $selected->certificate, $key),
             );
 

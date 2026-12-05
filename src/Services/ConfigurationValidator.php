@@ -116,6 +116,15 @@ final class ConfigurationValidator
     }
 
     /**
+     * withdraw() and eet:withdraw: the lock store and its TTL (R68, R116).
+     */
+    public function forWithdrawal(): void
+    {
+        $this->lockStore();
+        $this->integerAtLeast('response_timeout_ms', 2000);
+    }
+
+    /**
      * overdue.warn_before_hours: null (disabled) or 1–47 (R110).
      */
     public static function warnBeforeHours(): ?int

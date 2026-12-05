@@ -30,6 +30,7 @@ return [
         'Verified' => 'Verified',
         'Unconfirmed' => 'Unconfirmed',
         'Rejected' => 'Rejected',
+        'Withdrawn' => 'Withdrawn',
     ],
 
     'attempt_outcomes' => [

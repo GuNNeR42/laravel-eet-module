@@ -42,7 +42,11 @@ Eet::importCertificate($taxpayer, $contents, $password); // PKCS#12 or PEM
 - CLI: `php artisan eet:certificate:import path.p12 --taxpayer=CZ00000019 [--password-stdin]`
 - legacy CA EET `.p12` needs OpenSSL legacy support (`Eet::supportsLegacyPkcs12()`); otherwise convert to PEM (`openssl pkcs12 -legacy -in cert.p12 -out cert.pem`)
 - for user input, import through `app(\Gunner42\LaravelEetModule\Actions\ImportCertificate::class)->handle(...)` instead of the facade (the facade frame holds the password)
-- `Eet::changeEnvironment($taxpayer, Environment::Production)` affects only new sales
+- `Eet::changeEnvironment($taxpayer, Environment::Production)` affects only new sales; playground sales are not sent again, but `register()` with the same data after the switch creates a binding production sale
+- before going live run `php artisan eet:verify EIC UNIT CASH-REGISTER` (or `Eet::verifyConnection()`) in production
+- only a certificate of the message's environment signs (production ⇔ `$certificate->hasProductionPolicy()`, the pinned one too; a sale uses its stored environment); otherwise the attempt is `CertificateUnavailable` and retried. Importing a certificate of the other environment is allowed
+- the create/import calls may run inside your `DB::transaction()`: a concurrent duplicate throws `Duplicate*` (import returns the stored certificate) and your transaction stays usable
+- find a sale across environments with `Sale::query()->where('eic', …)->where('registration_unit_number', …)->where('cash_register_identifier', …)->where('sequence_number', …)`
 - after the first production confirmation set `response_signer.production.common_name` from the stored `signer_subject` (`eet:status` shows it)
 
 ### 3. Renew certificates (production only)
@@ -75,11 +79,15 @@ $pok = $sale->hasValidConfirmationCode() ? $sale->confirmation_code : null;
 - validation errors: `InvalidSaleData` (`field`, `problem`), `DuplicateSequenceNumber`
 - reversal: `Eet::reverse($sale, new ReversalData($cashRegister, 'S-1', now(), Amount::fromString('100.00')))`
 - reopen a rejected sale: `Eet::resubmit($sale)` (codes 2, 3, 6, 7 need `force: true`); `$sale->isReopenable()` says whether it works without force, `$sale->rejectingAttempt` holds the code and text
+- `Eet::resubmit()` throws `NothingToResubmit` (`saleId`, `status`) when there is nothing to send under the lock (`Confirmed`, `Verified`, `Withdrawn`, fresh `Pending`; BREAKING in 2.2.0, before it returned the sale); the job and `eet:resubmit` skip such sales silently
 - `Eet::resubmit()` throws `SaleLocked` (`saleId`) while another attempt for the sale is running (since 2.0.0; nothing is changed); `$sale->isLocked()` only shows that state, e.g. "sending in progress"
+
+- withdraw an unsent sale (`Unconfirmed`, all attempts `CertificateUnavailable`, `$sale->isWithdrawable()`) with `Eet::withdraw($sale)` or `php artisan eet:withdraw ID [--force]`: status `Withdrawn`, event `SaleWithdrawn`, never sent again; `SaleNotWithdrawable` / `SaleLocked` otherwise
+- withdrawal does not fulfil the filing obligation: register the sale again (also after 48 h); `register()` with the same data returns the `Withdrawn` sale and sends nothing, so register again only with another EIČ, environment or sequence number; reversing a withdrawn sale registers a negative sale without a positive one; residual risk: any failure between sending and storing the attempt (process crash, database error) or an attempt past the lock TTL may have reached EET although the sale looks unsent / stays `Withdrawn`
 
 ### 5. React and monitor
 
-- listen to `SaleConfirmed`, `SaleRejected`, `SaleUnconfirmed`, `SaleOverdue`, `SaleDeadlineApproaching`, `SaleReopened`, `SaleVerified`, `SalePreflightWarned` (`Gunner42\LaravelEetModule\Events`)
+- listen to `SaleConfirmed`, `SaleRejected`, `SaleUnconfirmed`, `SaleOverdue`, `SaleDeadlineApproaching`, `SaleReopened`, `SaleWithdrawn`, `SaleVerified`, `SalePreflightWarned` (`Gunner42\LaravelEetModule\Events`)
 - use `ShouldQueue` listeners for mails and other slow side effects: a synchronous listener of a sale event runs under the sale's lock (TTL `response_timeout_ms` + 30 s), and a throwing listener stops the other listeners of the event and is passed on to the caller (the job reports it; `eet:resubmit` and `eet:status` exit with 1)
 - set `overdue.warn_before_hours` (1–47, default `null` = off) to get `SaleDeadlineApproaching` once per sale before the 48 h deadline
 - list sales that need attention with `Sale::query()->overdue()` and `Sale::query()->deadlineWithin($hours)` (1–47; disjoint with `overdue()`)
@@ -98,7 +106,7 @@ Eet::assertSentCount(1);
 
 - `FakeResponse::confirmed()`, `::error(int|ErrorCode)`, `::timeout()`, `::transportError()`, `::raw($xml)`
 - certificate renewal calls the CA EET API through the Laravel HTTP client: fake it with `Http::fake()` and `Sleep::fake()`
-- factories: `Sale::factory()->confirmed()`, `->unconfirmed()`, `->rejected()`, `->ambiguousRejected()`, `->playground()`, `->overdue()`
+- factories: `Sale::factory()->confirmed()`, `->unconfirmed()`, `->rejected()`, `->ambiguousRejected()`, `->playground()`, `->overdue()`, `->unsent()`, `->withdrawn()`
 
 ## Rules, References, and Templates
 
@@ -119,6 +127,7 @@ Read before executing:
 - do not try to renew playground certificates or store the downloaded PKCS#12 yourself
 - do not treat a POK of a test sale (`is_test`) as valid; use `hasValidConfirmationCode()`
 - do not automate `--force` reopening in a loop
-- do not call `isLocked()` before `resubmit()` to avoid `SaleLocked`; catch `SaleLocked` instead
+- do not call `isLocked()` before `resubmit()` to avoid `SaleLocked`; catch `SaleLocked` (and `NothingToResubmit`) instead
+- do not treat `withdraw()` as a storno or as fulfilled registration; storno is `reverse()`, a withdrawn sale must be registered again
 - do not print EET error texts without escaping them
 - do not use `Eet::fake()` outside of tests (it throws)

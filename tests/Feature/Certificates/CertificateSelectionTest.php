@@ -172,16 +172,122 @@ it('never uses a certificate of another taxpayer and ends with CertificateUnavai
     Queue::assertPushed(ResubmitSale::class);
 });
 
-it('uses a playground certificate for a taxpayer in production; EET rejects it with code 4 [R16, R60, R33]', function (): void {
-    failingEetService(4, Environment::Production);
-    importFixture(taxpayer('CZ00000019', Environment::Production), 'playground/CZ00000019.pem');
+it('does not sign a production sale with the only playground certificate and ends with CertificateUnavailable until a production certificate is imported [R16, R60]', function (): void {
+    confirmingEetService(Environment::Production);
+    $taxpayer = taxpayer('CZ00000019', Environment::Production);
+    importFixture($taxpayer, 'playground/CZ00000019.pem');
 
     $sale = register(cashRegister('CZ00000019', Environment::Production));
 
-    expect(signingFingerprint())->toBe(Fixtures::fingerprint('playground/CZ00000019.cert.pem'))
+    $attempt = lastAttempt($sale);
+    expect(Http::recorded())->toHaveCount(0)
+        ->and($attempt->outcome)->toBe(AttemptOutcome::CertificateUnavailable)
+        ->and($attempt->wasSent())->toBeFalse()
+        ->and($attempt->certificate_id)->toBeNull()
+        ->and($sale->status)->toBe(SaleStatus::Unconfirmed);
+    Queue::assertPushed(ResubmitSale::class);
+
+    importFixture($taxpayer, PRODUCTION_CERTIFICATE);
+    $resubmitted = Eet::resubmit(freshSale($sale));
+
+    expect(sentSoapMessages())->toHaveCount(1)
+        ->and(signingFingerprint())->toBe(Fixtures::fingerprint(PRODUCTION_CERTIFICATE))
         ->and(Http::recorded()[0][0]->url())->toBe('https://trzbyeet.gov.cz/eet/services/EETServiceSOAP/v4')
-        ->and($sale->status)->toBe(SaleStatus::Rejected)
-        ->and(lastAttempt($sale)->error_code)->toBe(4);
+        ->and($resubmitted->status)->toBe(SaleStatus::Confirmed);
+});
+
+it('signs a production sale with the production certificate even when a playground certificate has a later validTo [R16, R60]', function (): void {
+    confirmingEetService(Environment::Production);
+    $taxpayer = taxpayer('CZ00000019', Environment::Production);
+    importFixture($taxpayer, PRODUCTION_CERTIFICATE);
+    importFixture($taxpayer, 'cash-register/CZ00000019-until-2027-12-31.pem');
+
+    $sale = register(cashRegister('CZ00000019', Environment::Production));
+
+    expect(signingFingerprint())->toBe(Fixtures::fingerprint(PRODUCTION_CERTIFICATE))
+        ->and(strtolower((string) lastAttempt($sale)->certificate_fingerprint))->toBe(Fixtures::fingerprint(PRODUCTION_CERTIFICATE))
+        ->and($sale->status)->toBe(SaleStatus::Confirmed);
+});
+
+it('skips a pinned playground certificate for a production sale and signs with a production certificate of the taxpayer [R16, R60]', function (): void {
+    confirmingEetService(Environment::Production);
+    $taxpayer = taxpayer('CZ00000019', Environment::Production);
+    $pinned = importFixture($taxpayer, 'playground/CZ00000019.pem');
+    $production = importFixture($taxpayer, PRODUCTION_CERTIFICATE);
+    $cashRegister = pin(cashRegister('CZ00000019', Environment::Production), $pinned);
+
+    $sale = register($cashRegister);
+
+    expect(signingFingerprint())->toBe(Fixtures::fingerprint(PRODUCTION_CERTIFICATE))
+        ->and(lastAttempt($sale)->certificate_id)->toBe($production->getKey())
+        ->and($sale->status)->toBe(SaleStatus::Confirmed);
+});
+
+it('skips a pinned production certificate for a playground sale and signs with a playground certificate of the taxpayer [R16, R60]', function (): void {
+    confirmingEetService();
+    $taxpayer = taxpayer();
+    $pinned = importFixture($taxpayer, PRODUCTION_CERTIFICATE);
+    $playground = importFixture($taxpayer, 'playground/CZ00000019.pem');
+    $cashRegister = pin(cashRegister(), $pinned);
+
+    $sale = register($cashRegister);
+
+    expect(signingFingerprint())->toBe(Fixtures::fingerprint('playground/CZ00000019.cert.pem'))
+        ->and(lastAttempt($sale)->certificate_id)->toBe($playground->getKey())
+        ->and($sale->status)->toBe(SaleStatus::Confirmed);
+});
+
+it('does not sign a playground sale with the only production certificate and ends with CertificateUnavailable [R16, R60]', function (): void {
+    confirmingEetService();
+    importFixture(taxpayer(), PRODUCTION_CERTIFICATE);
+
+    $sale = register(cashRegister());
+
+    expect(Http::recorded())->toHaveCount(0)
+        ->and(lastAttempt($sale)->outcome)->toBe(AttemptOutcome::CertificateUnavailable)
+        ->and($sale->status)->toBe(SaleStatus::Unconfirmed);
+});
+
+it('signs a playground sale with a playground certificate although a production certificate has a later validTo [R16, R60]', function (): void {
+    confirmingEetService();
+    $taxpayer = taxpayer();
+    importFixture($taxpayer, PRODUCTION_CERTIFICATE);
+    importFixture($taxpayer, 'playground/CZ00000019.pem');
+
+    $sale = register(cashRegister());
+
+    expect(signingFingerprint())->toBe(Fixtures::fingerprint('playground/CZ00000019.cert.pem'))
+        ->and($sale->status)->toBe(SaleStatus::Confirmed);
+});
+
+it('selects by the environment of the sale, not the current environment of the taxpayer, after changeEnvironment() [R16, R60, R23]', function (): void {
+    failingEetService(-1);
+    $taxpayer = taxpayer();
+    importFixture($taxpayer, 'playground/CZ00000019.pem');
+    importFixture($taxpayer, PRODUCTION_CERTIFICATE);
+    $sale = register(cashRegister());
+
+    Eet::changeEnvironment($taxpayer, Environment::Production);
+    Eet::resubmit(freshSale($sale));
+
+    expect(sentSoapMessages())->toHaveCount(2)
+        ->and(signingFingerprint(0))->toBe(Fixtures::fingerprint('playground/CZ00000019.cert.pem'))
+        ->and(signingFingerprint(1))->toBe(Fixtures::fingerprint('playground/CZ00000019.cert.pem'))
+        ->and(Http::recorded()[1][0]->url())->toBe('https://pg.trzbyeet.gov.cz/eet/services/EETServiceSOAP/v4');
+});
+
+it('does not sign a playground sale with a production certificate after changeEnvironment() when no playground certificate is left [R16, R60, R23]', function (): void {
+    confirmingEetService();
+    $taxpayer = taxpayer();
+    $sale = register(cashRegister());
+
+    Eet::changeEnvironment($taxpayer, Environment::Production);
+    importFixture($taxpayer, PRODUCTION_CERTIFICATE);
+    Eet::resubmit(freshSale($sale));
+
+    expect(Http::recorded())->toHaveCount(0)
+        ->and(attemptsOf($sale)->pluck('outcome')->all())->toBe([AttemptOutcome::CertificateUnavailable, AttemptOutcome::CertificateUnavailable])
+        ->and(freshSale($sale)->status)->toBe(SaleStatus::Unconfirmed);
 });
 
 it('reports a certificate whose key cannot be decrypted as unusable and skips it [R69, R16]', function (): void {

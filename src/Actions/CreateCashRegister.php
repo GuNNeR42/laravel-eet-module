@@ -11,9 +11,12 @@ use Gunner42\LaravelEetModule\Models\CashRegister;
 use Gunner42\LaravelEetModule\Models\CashRegisterCertificate;
 use Gunner42\LaravelEetModule\Models\RegistrationUnit;
 use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Support\Facades\DB;
 
 /**
- * Creates a cash register, optionally with a pinned certificate (R6–R8).
+ * Creates a cash register, optionally with a pinned certificate (R6–R8). The
+ * insert runs in its own savepoint, so a duplicate leaves a host transaction
+ * usable (R114).
  */
 final class CreateCashRegister
 {
@@ -32,11 +35,11 @@ final class CreateCashRegister
         }
 
         try {
-            return $unit->cashRegisters()->create([
+            return DB::transaction(static fn (): CashRegister => $unit->cashRegisters()->create([
                 'identifier' => $identifier,
                 'name' => $name,
                 'certificate_id' => $certificate?->id,
-            ]);
+            ]));
         } catch (UniqueConstraintViolationException) {
             throw new DuplicateCashRegister;
         }

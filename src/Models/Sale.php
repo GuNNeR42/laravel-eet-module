@@ -277,6 +277,17 @@ class Sale extends Model
     }
 
     /**
+     * Unconfirmed, with at least one attempt and no attempt that was sent
+     * (all CertificateUnavailable); never takes the lock (R117).
+     */
+    public function isWithdrawable(): bool
+    {
+        return $this->status === SaleStatus::Unconfirmed
+            && $this->attempts()->exists()
+            && ! $this->attempts()->where('outcome', '!=', AttemptOutcome::CertificateUnavailable->value)->exists();
+    }
+
+    /**
      * @param  Builder<Sale>  $query
      * @return Builder<Sale>
      */

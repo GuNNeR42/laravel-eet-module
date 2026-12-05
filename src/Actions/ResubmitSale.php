@@ -6,6 +6,7 @@ namespace Gunner42\LaravelEetModule\Actions;
 
 use Gunner42\LaravelEetModule\Enums\SaleStatus;
 use Gunner42\LaravelEetModule\Events\SaleReopened;
+use Gunner42\LaravelEetModule\Exceptions\NothingToResubmit;
 use Gunner42\LaravelEetModule\Exceptions\SaleLocked;
 use Gunner42\LaravelEetModule\Exceptions\SaleNotReopenable;
 use Gunner42\LaravelEetModule\Models\Sale;
@@ -16,8 +17,8 @@ use Gunner42\LaravelEetModule\Services\SaleLock;
 
 /**
  * One immediate attempt for an unconfirmed or stuck sale; reopens a rejected
- * sale (R45, R63, R64, R72). Other sales are returned unchanged; a taken
- * lock throws SaleLocked (R107).
+ * sale (R45, R63, R64, R72). A taken lock throws SaleLocked (R107); a sale
+ * with nothing to send under the lock throws NothingToResubmit (R115).
  */
 final class ResubmitSale
 {
@@ -46,7 +47,7 @@ final class ResubmitSale
             if ($sale->status === SaleStatus::Rejected) {
                 $this->reopen($sale, $force);
             } elseif (! $sale->isAwaitingResubmission()) {
-                return $sale;
+                throw new NothingToResubmit($sale->id, $sale->status);
             }
 
             [$attempt, $listenerException] = $this->sendAttempt->handle($sale);

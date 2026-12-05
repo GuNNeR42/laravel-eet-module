@@ -10,15 +10,19 @@ use Gunner42\LaravelEetModule\Models\Taxpayer;
 use Gunner42\LaravelEetModule\Services\CertificateReader;
 use Gunner42\LaravelEetModule\Services\QueryErrors;
 use Gunner42\LaravelEetModule\Services\X509;
+use Illuminate\Database\DeadlockException;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Support\Facades\DB;
 use SensitiveParameter;
 
 /**
  * Imports a cash register certificate of a taxpayer (R9–R15, R70). The key
  * is encrypted by the Laravel encrypter before it reaches Eloquent, the
  * password is never stored, and exceptions raised during the import carry no
- * arguments in their trace (R15).
+ * arguments in their trace (R15). The insert runs in its own savepoint, so a
+ * concurrent import leaves a host transaction usable and the concurrently
+ * stored record is returned (R13, R114).
  */
 final class ImportCertificate
 {
@@ -50,18 +54,24 @@ final class ImportCertificate
         $certificate = CashRegisterCertificate::fromParsed($taxpayer, $parsed);
 
         try {
-            $certificate->save();
+            DB::transaction(static fn (): bool => $certificate->save());
         } catch (UniqueConstraintViolationException $exception) {
-            return $this->existing($taxpayer, $parsed->fingerprint) ?? throw QueryErrors::withoutBindings($exception);
+            // a locking read sees the latest committed row also under REPEATABLE READ (R13, R114)
+            return $this->existing($taxpayer, $parsed->fingerprint, true) ?? throw QueryErrors::withoutBindings($exception);
         } catch (QueryException $exception) {
             throw QueryErrors::withoutBindings($exception);
+        } catch (DeadlockException $exception) {
+            // thrown instead of a QueryException for a concurrency error inside the host transaction (R15)
+            throw QueryErrors::deadlockWithoutBindings($exception);
         }
 
         return $certificate;
     }
 
-    private function existing(Taxpayer $taxpayer, string $fingerprint): ?CashRegisterCertificate
+    private function existing(Taxpayer $taxpayer, string $fingerprint, bool $locking = false): ?CashRegisterCertificate
     {
-        return $taxpayer->certificates()->where('fingerprint_sha256', $fingerprint)->first();
+        $query = $taxpayer->certificates()->where('fingerprint_sha256', $fingerprint);
+
+        return ($locking ? $query->sharedLock() : $query)->first();
     }
 }
