@@ -1,8 +1,9 @@
 # 20 – Evidence tržby: odeslání, odpověď, opakované zaslání, storno
 
-> Stav: návrh · Verze: 0.8 · Navazuje na: `spec/01-eet-2-0-fakta.md`,
+> Stav: návrh · Verze: 0.9 · Navazuje na: `spec/01-eet-2-0-fakta.md`,
 > `spec/11-poplatnik-a-certifikat.md`, `spec/10-interface.md`, odpovědi
-> Q4–Q39 a Q77–Q82 (issues #6–#8) v `spec/99-open-questions.md`
+> Q4–Q39, Q77–Q82 (issues #6–#8) a Q97–Q108 (issues #14–#19)
+> v `spec/99-open-questions.md`
 
 ## Účel
 
@@ -15,9 +16,13 @@ systém EET nepotvrdí nebo neodmítne.
 
 - **Pokus o odeslání** (`SubmissionAttempt`): jedno odeslání jedné datové
   zprávy (s vlastním UUID) a jeho výsledek (`AttemptOutcome`).
-- **Konečný stav tržby**: `Confirmed`, `Verified`, `Rejected`. Ze stavů
-  `Confirmed` a `Verified` se už nic neodesílá. `Rejected` je konečný pro
-  automatiku a lze ho jen výslovně znovuotevřít (R64).
+- **Konečný stav tržby**: `Confirmed`, `Verified`, `Rejected`, `Withdrawn`.
+  Ze stavů `Confirmed`, `Verified` a `Withdrawn` se už nic neodesílá.
+  `Rejected` je konečný pro automatiku a lze ho jen výslovně znovuotevřít
+  (R64).
+- **Stažená tržba** (`Withdrawn`): tržba, ze které prokazatelně nic
+  neodešlo a kterou hostitel výslovně stáhl (R116). Není to storno: storno
+  je nová tržba se zápornou částkou (R48).
 - **Uvízlá tržba**: `Pending` starší než hranice z R63.
 - **Lhůta 48 h** (`deadline_at`): `occurredAt` + 48 h (R109).
 - **Tržba před lhůtou** (pro N h): splňuje podmínky R44 kromě času a lhůta
@@ -122,6 +127,9 @@ systém EET nepotvrdí nebo neodmítne.
   testy (`app()->runningUnitTests()`), nepočítá se transakce, kterou
   otevřel testovací trait `RefreshDatabase` nebo `DatabaseTransactions`.
   Transakce otevřená navíc uvnitř testu se počítá (Q34 → A).
+  Totéž platí pro `withdraw()` (R116): rollback hostitele po uvolnění
+  zámku by stažení vrátil, zatímco souběžný job mezitím vidí nepotvrzenou
+  tržbu.
 - **R63** – **Uvízlá tržba** (Q26 → A): tržba `Pending`, jejíž `created_at`
   je starší než `2 × response_timeout_ms + 60 s` (výchozí 68 s), se pro
   R43, R44, R45, R53 a R54 chová jako `Unconfirmed`. Hodnota
@@ -129,7 +137,7 @@ systém EET nepotvrdí nebo neodmítne.
   není.
 - **R68** – Konfigurace se validuje na začátku každé veřejné operace, která
   ji potřebuje (`createTaxpayer`, `changeEnvironment`, `register`,
-  `reverse`, `resubmit`, `verifyConnection`, job, příkazy), a to **před**
+  `reverse`, `resubmit`, `withdraw`, `verifyConnection`, job, příkazy), a to **před**
   jakýmkoli zápisem nebo odesláním. Každá operace validuje **jen klíče, které
   sama používá**: `createTaxpayer` a `changeEnvironment` jen
   `default_environment`; operace, které odesílají (`register`, `reverse`,
@@ -138,8 +146,9 @@ systém EET nepotvrdí nebo neodmítne.
   jen `mode`, `response_signer.*`, `response_trust_store`,
   `response_trust_store_max_certificates`, `response_timeout_ms` (hranice
   uvízlé tržby R63) a `overdue.warn_before_hours` (R110);
-  `Sale::isLocked()` jen `lock_store` (R107); `eet:certificate:import` jen
-  `default_environment`. Horní meze `response_timeout_ms` ani
+  `Sale::isLocked()` jen `lock_store` (R107); `withdraw()` a `eet:withdraw`
+  jen `lock_store` a `response_timeout_ms` (TTL zámku, R116);
+  `eet:certificate:import` jen `default_environment`. Horní meze `response_timeout_ms` ani
   `response_clock_tolerance_seconds` nejsou (Q36: výchozí hodnoty,
   upravitelné). Hodnota mimo sloupec „Platné hodnoty“
   v `spec/10-interface.md` kap. 10 vyhodí `InvalidConfiguration` s názvem
@@ -442,7 +451,7 @@ systém EET nepotvrdí nebo neodmítne.
 ### Stavy a eventy
 
 - **R38** – Přechody stavu tržby jsou jen ty z diagramu níže. Ze stavů
-  `Confirmed` a `Verified` se už nikdy nic neodesílá. Ze stavu `Rejected` se
+  `Confirmed`, `Verified` a `Withdrawn` se už nikdy nic neodesílá. Ze stavu `Rejected` se
   odesílá jen po výslovném znovuotevření (R64), nikdy automaticky.
 - **R64** – **Znovuotevření odmítnuté tržby** (Q25 → A):
   - `Eet::resubmit($sale)` nebo `eet:resubmit --sale=ID` na tržbu
@@ -476,6 +485,7 @@ systém EET nepotvrdí nebo neodmítne.
   - `SaleUnconfirmed` při přechodu `Pending → Unconfirmed`, ne při každém
     dalším neúspěšném pokusu,
   - `SaleReopened` při přechodu `Rejected → Unconfirmed` (R64),
+  - `SaleWithdrawn` při přechodu `Unconfirmed → Withdrawn` (R116),
   - `SaleOverdue` viz R44.
 
 ### Opakované zaslání
@@ -527,7 +537,8 @@ systém EET nepotvrdí nebo neodmítne.
     vycházel (`Pending`, `Unconfirmed`).
   - Výjimka: výsledek `Confirmed` s ověřeným podpisem (R35) se zapíše
     z **jakéhokoli** stavu kromě `Confirmed`, tedy i z `Rejected` po
-    souběžném odmítnutí, a vyvolá `SaleConfirmed`.
+    souběžném odmítnutí a z `Withdrawn` (POK dokazuje, že EET tržbu
+    přijal), a vyvolá `SaleConfirmed`.
   - Při zápisu `Confirmed` se `rejecting_attempt_id` vynuluje.
   - Tržba `Confirmed` se nikdy nepřepíše a její POK se nikdy nezmění.
   - Záznam pokusu se uloží vždy.
@@ -539,8 +550,9 @@ systém EET nepotvrdí nebo neodmítne.
   `[zdroj: P 6; Q6]`
 - **R45** – `Eet::resubmit(Sale $sale, bool $force = false): Sale` provede
   jeden okamžitý pokus, pokud je tržba `Unconfirmed` nebo uvízlá (R63).
-  Tržbu `Rejected` znovuotevře podle R64. Tržbu `Confirmed`, `Verified`
-  nebo čerstvou `Pending` vrátí beze změny. Nejdřív se získá zámek R43.
+  Tržbu `Rejected` znovuotevře podle R64. U tržby `Confirmed`, `Verified`,
+  `Withdrawn` nebo čerstvé `Pending` vyhodí `NothingToResubmit` (R115).
+  Nejdřív se získá zámek R43.
   Když je obsazený, vyhodí `SaleLocked` (R107) a nic nezmění: žádné
   znovuotevření, žádný pokus, žádný job, žádný event. **BREAKING** (Q77):
   do verze 1.x se tržba vracela beze změny.
@@ -558,9 +570,8 @@ systém EET nepotvrdí nebo neodmítne.
     config (R68), otevřená transakce (R72), pak zámek. Zámek se získává
     před kontrolou stavu, takže `SaleLocked` se vyhodí v jakémkoli stavu
     tržby.
-  - Tržbu, kterou není co odeslat (`Confirmed`, `Verified`, čerstvá
-    `Pending`), `resubmit()` při volném zámku dál vrátí beze změny a bez
-    výjimky.
+  - Tržbu, kterou není co odeslat, `resubmit()` při volném zámku odmítne
+    výjimkou `NothingToResubmit` (R115).
   - Job a `eet:resubmit` bez `--sale` výjimku nevyhazují. Obsazený zámek
     u nich dál znamená tiché přeskočení (R43, R53).
 - **R108** – **Lze znovuotevřít bez `force`** (Q78 → A, issue #7):
@@ -618,6 +629,97 @@ systém EET nepotvrdí nebo neodmítne.
     `\InvalidArgumentException`.
   - Uvízlost (R63) obou scopes se počítá k okamžiku dotazu. Scopes vracejí
     builder, takže jdou kombinovat s dalšími podmínkami.
+
+- **R115** – **Nic k odeslání** (Q101 → A, issue #15; **BREAKING**, vydání
+  2.2.0 podle Q106/Q107):
+  - `Eet::resubmit()` a `ResubmitSale::handle()` vyhodí
+    `NothingToResubmit` (nese `int $saleId` a `Enums\SaleStatus $status`,
+    stav zjištěný pod zámkem), když tržba v okamžiku po získání zámku R43
+    je `Confirmed`, `Verified`, `Withdrawn` nebo čerstvá `Pending` (ne
+    uvízlá, R63). Pořadí kontrol je jako v R107: config (R68), otevřená
+    transakce (R72), zámek (`SaleLocked`), stav.
+  - Nic se nezmění: žádný pokus, záznam pokusu, event ani job. Zámek se
+    uvolní před vyhozením výjimky.
+  - Rozhoduje stav pod zámkem, ne stav instance, kterou hostitel předal.
+    Typicky: hostitel viděl `Unconfirmed`, ale než `resubmit()` získal
+    zámek, souběžný job tržbu potvrdil. Výjimka tak znamená „toto volání
+    nic neodeslalo, tržbu mezitím vyřídil jiný proces“.
+  - Tržba `Rejected` se dál řídí R64 (znovuotevření, nebo
+    `SaleNotReopenable`). `register()` a `reverse()` se nemění: existující
+    tržbu dál vrátí podle R26 bez výjimky.
+  - Job `ResubmitSale` a `eet:resubmit` bez `--sale` výjimku nevyhazují;
+    tržbu, kterou není co odeslat, tiše přeskočí (R43, R53).
+  - **BREAKING**: do verze 2.1 vracel `resubmit()` takovou tržbu beze
+    změny.
+
+### Stažení neodeslané tržby (issue #18)
+
+- **R116** – **`Eet::withdraw(Sale $sale): Sale`** (Q102 → A, Q103 → A, Q109 → A;
+  akce `WithdrawSale`, stejná signatura `handle()`):
+  - Pořadí kontrol: config (R68: `lock_store` a `response_timeout_ms`),
+    otevřená transakce hostitele (R72 platí i pro `withdraw()`:
+    `ActiveDatabaseTransaction`, nic se nezmění), zámek R43 (obsazený →
+    `SaleLocked`, nic se nezmění), pod zámkem podmínka R117 (nesplněná →
+    `SaleNotWithdrawable` s `int $saleId`, nic se nezmění).
+  - Při splnění se stav podmíněně (jen ze stavu `Unconfirmed`) zapíše jako
+    `Withdrawn` a zápis se potvrdí. Po commitu se vyvolá `SaleWithdrawn`
+    (R39), potom se uvolní zámek. Výjimka z listeneru `SaleWithdrawn` se
+    předá volajícímu beze změny až po uvolnění zámku; tržba zůstane
+    `Withdrawn`.
+  - Vrátí tržbu ve stavu `Withdrawn`. Záznamy pokusů se nemění ani
+    nemažou.
+- **R117** – **Lze stáhnout** (Q103 → A): `Sale::isWithdrawable(): bool`
+  vrátí `true`, právě když je tržba `Unconfirmed`, má aspoň jeden záznam
+  pokusu a **všechny** její pokusy mají `wasSent() = false`
+  (`CertificateUnavailable`, R29). Jinak `false`: tržba `Pending` (ani
+  uvízlá, protože pád během pokusu nezanechá záznam), tržba s jakýmkoli
+  odeslaným pokusem (i `Timeout` nebo `TransportError`, zpráva mohla do EET
+  dojít), `Confirmed`, `Verified`, `Rejected`, `Withdrawn`. Metoda zámek
+  nebere; `withdraw()` podmínku ověří znovu pod zámkem.
+- **R118** – **Stažená tržba**:
+  - je konečný stav; jediný přechod do něj je `Unconfirmed → Withdrawn`
+    (R116) a jediný přechod z něj je ověřené `Potvrzeni` podle R67;
+  - nikdy se neodesílá: job pro ni nic nedělá (R43), `eet:resubmit` bez
+    `--sale` ji nevybere (R53), `resubmit()` vyhodí `NothingToResubmit`
+    (R115, Q110 → A);
+  - nespadá pod `isOverdue()`, `overdue()`, `deadlineWithin()`, R44 ani
+    R110 (nevyvolá `SaleOverdue` ani `SaleDeadlineApproaching`) a není
+    uvízlá (R63);
+  - `eet:status` ji započítá jen v počtech podle stavu (R54), na exit kód
+    nemá vliv (Q111 → A);
+  - `register()` se stejnými daty ve stejném prostředí vrátí staženou tržbu
+    beze změny podle R26 a nic neodešle; R27 platí také (Q104 → A). Novou
+    evidenci umožní jen jiné EIČ, prostředí nebo pořadové číslo;
+  - storno (`reverse()`) stažené tržby se nekontroluje (R49, Q105 → A).
+- **R119** – **`eet:withdraw {sale} {--force}`** (Q108 → A, Q109):
+  - Pořadí: config (R68), existence tržby, `isWithdrawable()` (R117),
+    výpis a potvrzení, R116.
+  - Neexistující ID vypíše chybu a skončí kódem `1`.
+  - Tržbu, pro kterou `isWithdrawable()` vrací `false`, odmítne bez dotazu
+    (jako `SaleNotWithdrawable` níže).
+  - Jinak vypíše ID, EIČ, pořadové číslo, `occurredAt` (uložený tvar EET,
+    R24), celkovou částku (`toEetString()`, např. `100.00`) a stav
+    (`value`) a položí otázku
+    `Withdraw sale {ID}? It will never be sent to EET.` (výchozí odpověď
+    ne). `--force` otázku přeskočí. Bez potvrzení (odmítnuto, nebo
+    `--no-interaction` bez `--force`) nic nezmění a skončí kódem `1`.
+  - Zavolá R116. `Withdrawn` → vypíše, že tržba byla stažená, a skončí
+    kódem `0`. `SaleNotWithdrawable` → vypíše, že tržbu nelze stáhnout,
+    protože z ní mohla být odeslána zpráva, nebo není `Unconfirmed`;
+    `SaleLocked` → vypíše, že odeslání právě probíhá; obojí kód `1`.
+  - `InvalidConfiguration` vypíše klíč a skončí kódem `1` (R68).
+  - Jiná výjimka (i z listeneru `SaleWithdrawn`) se předá do `report()`,
+    vypíše chybový řádek R53 a příkaz skončí kódem `1`.
+- **R120** – README a Boost skill uvedou: stažení neplní evidenční
+  povinnost a poplatník musí tržbu zaevidovat znovu (povinnost trvá i po
+  48 h, P 6), typicky novou tržbou s aktuálním poplatníkem; zbytkové riziko
+  R117 (jakékoli selhání mezi odesláním a zápisem pokusu, např. pád procesu
+  nebo chyba databáze při zápisu pokusu, nezanechá záznam, ačkoli zpráva
+  mohla odejít; pokus, který přetáhne TTL zámku R43, může skončit odeslaným výsledkem až po stažení a stav zůstane `Withdrawn`, Q112 → A); storno
+  stažené tržby zaeviduje zápornou tržbu bez kladné (Q105); `register()`
+  se stejnými daty vrátí staženou tržbu a nic neodešle (R118), takže
+  hostitel musí zkontrolovat vrácený stav a znovu evidovat jen s jiným
+  EIČ, prostředím nebo pořadovým číslem.
 
 ### Výjimka z listeneru hostitele (issue #10)
 
@@ -744,6 +846,9 @@ systém EET nepotvrdí nebo neodmítne.
     nebo uvízlou (R63).
   - S `--sale` se zadané tržby zpracují podle R45, takže tržbu `Rejected`
     znovuotevře podle R64. U tržby, kterou znovuotevřít nejde, vypíše důvod.
+    Tržbu se zachycenou `NothingToResubmit` (R115) vypíše jako přeskočenou
+    řádkem `Sale {ID} skipped: nothing to resubmit ({stav}).`, kde stav je
+    hodnota (`value`) `SaleStatus`, např. `confirmed`.
   - `--force` se předá do R45/R64 (Q31) a platí jen spolu s `--sale`.
   - Ignoruje backoff, ale dodržuje R43. Tržbu přeskočenou kvůli obsazenému
     zámku (u `--sale` zachycená `SaleLocked`, R107) a ostatní tržby vypíše
@@ -838,6 +943,9 @@ systém EET nepotvrdí nebo neodmítne.
 
   Balíček (ne hostitel) testuje podpis a výběr certifikátu bez `fake()`,
   přes `Http::fake()` (R32) a certifikáty z playgroundu převedené do PEM.
+  Ty podepisují jen tržby v `playground` (R60). Podpis produkčních tržeb
+  se testuje certifikátem vlastní testovací CA s politikou
+  `1.2.203.19122063.10.1.…` (`spec/05-infrastructure.md`).
   Souběh pro R67 se testuje vedlejším efektem v closure `Http::fake()`:
   během pokusu se v databázi změní stav tržby (např. na `Rejected`).
 
@@ -892,6 +1000,14 @@ systém EET nepotvrdí nebo neodmítne.
 | `Potvrzeni` podepsané certifikátem I.CA s jiným `organizationIdentifier` | `InvalidResponseSignature` | R35 |
 | Odpověď s `DOCTYPE` | `TransportError` | R65 |
 | Endpoint `http://…` nebo `https://10.0.0.1/…` | `InvalidConfiguration` | R66, R68 |
+| Hostitel vidí `Unconfirmed`, job tržbu potvrdí dřív, než `resubmit()` získá zámek | `NothingToResubmit` se stavem `Confirmed`, žádný pokus | R115 |
+| `resubmit()` na `Confirmed` | `NothingToResubmit` | R45, R115 |
+| `withdraw()` na `Unconfirmed` se dvěma pokusy `CertificateUnavailable` | `Withdrawn`, `SaleWithdrawn` | R116, R117 |
+| `withdraw()` na `Unconfirmed`, jeden pokus `CertificateUnavailable` a jeden `Timeout` | `SaleNotWithdrawable` | R117 |
+| `withdraw()` na uvízlé `Pending` bez pokusu | `SaleNotWithdrawable` | R117 |
+| `withdraw()`, zámek drží běžící job | `SaleLocked`, stav beze změny | R116 |
+| `register()` se stejnými daty po stažení | vrátí staženou tržbu, nic neodešle | R118, R26 |
+| Stažená tržba po lhůtě 48 h | žádný `SaleOverdue`, `isOverdue() = false` | R118 |
 
 ## Stavový diagram (tržba)
 
@@ -912,6 +1028,9 @@ stateDiagram-v2
     Rejected --> Unconfirmed: výslovné znovuotevření (R64; 2/3/6/7 jen s force)
     Rejected --> Confirmed: ověřené Potvrzeni souběžného pokusu (R67)
     Rejected --> [*]
+    Unconfirmed --> Withdrawn: withdraw(), žádný pokus neodeslán (R116, R117)
+    Withdrawn --> Confirmed: ověřené Potvrzeni souběžného pokusu (R67)
+    Withdrawn --> [*]
 ```
 
 ## Datový model (ER)
@@ -966,15 +1085,18 @@ erDiagram
 `spec/10-interface.md`:
 - facade metody `register`, `reverse`, `resubmit`, `verifyConnection`, `fake`;
 - metody a scopes `Sale::isLocked()`, `isReopenable()`, `rejectingAttempt()`,
-  `overdue()`, `deadlineWithin()`; výjimka `SaleLocked`; event
-  `SaleDeadlineApproaching`;
+  `isWithdrawable()`, `overdue()`, `deadlineWithin()`; výjimky `SaleLocked`,
+  `NothingToResubmit`, `SaleNotWithdrawable`; eventy
+  `SaleDeadlineApproaching`, `SaleWithdrawn`;
+- facade metoda `withdraw` a akce `WithdrawSale`; stav `SaleStatus::Withdrawn`;
 - DTO `SaleData`, `ReversalData`, `VerificationResult`, `Warning`,
   `SaleMessage`, `FakeResponse`;
 - hodnotový objekt `Amount`;
 - modely `Sale` a `SubmissionAttempt`, tabulky `eet_sales`
   a `eet_submission_attempts`;
 - enumy, eventy, job `ResubmitSale`;
-- příkazy `eet:resubmit`, `eet:status`, `eet:verify`, `eet:prune`;
+- příkazy `eet:resubmit`, `eet:status`, `eet:verify`, `eet:prune`,
+  `eet:withdraw`;
 - config klíče a překlady.
 
 ## Akceptační kritéria
@@ -1054,7 +1176,7 @@ erDiagram
 - [ ] Pod `fake()` vede playground tržba v ověřovacím módu i `FakeResponse::error(4)` u playground tržby k `Verified` / `Rejected` (ne `ResponseMismatch`), protože fake doplní `uuid_zpravy` a `test`. `[R57, R71]`
 - [ ] Po `Rejected` je `rejecting_attempt_id` vyplněné; pozdější pokus s jiným výsledkem ho nezmění; znovuotevření nastaví `reopened_at` a vynuluje `rejecting_attempt_id`; počítadlo R41 počítá jen pokusy s ID vyšším než `reopened_after_attempt_id`. `[R64, R41]`
 - [ ] `resubmit()` na `Rejected` s obsazeným zámkem vyhodí `SaleLocked` s ID tržby a nic nezmění (stav `Rejected`, žádný event, žádný job). `[R45, R107]`
-- [ ] `resubmit()` na `Unconfirmed` i na `Confirmed` s obsazeným zámkem vyhodí `SaleLocked`, nic neodešle a nezaloží pokus; `resubmit()` na `Confirmed` s volným zámkem vrátí tržbu beze změny bez výjimky. `[R45, R107]`
+- [ ] `resubmit()` na `Unconfirmed` i na `Confirmed` s obsazeným zámkem vyhodí `SaleLocked`, nic neodešle a nezaloží pokus; `resubmit()` na `Confirmed` s volným zámkem vyhodí `NothingToResubmit`. `[R45, R107, R115]`
 - [ ] `isLocked()` je `true`, když test zámek předem obsadí přes `Cache::store(...)->lock()`, a `false` po jeho uvolnění; volání zámek nezíská (následné `resubmit()` projde). Job a `eet:resubmit` bez `--sale` s obsazeným zámkem nevyhodí výjimku; `eet:resubmit --sale=ID` vypíše tržbu jako přeskočenou a exit kód neovlivní. `[R107, R53]`
 - [ ] `isReopenable()` je `true` pro `rejected(4)` a `ambiguousRejected()`, `false` pro `rejected(3)`, pro `Unconfirmed`, `Confirmed` a po znovuotevření; `rejectingAttempt()` vrátí odmítající pokus a po znovuotevření `null`. `[R108]`
 - [ ] Nová tržba má `deadline_at` = `occurredAt` + 48 h, i přes změnu času (`2027-03-27T10:00:00+01:00` → `2027-03-29T11:00:00+02:00`); storno a factory také. Tržba vložená bez `deadline_at` před poslední migrací ho po migraci má. `[R109]`
@@ -1084,7 +1206,31 @@ erDiagram
 - [ ] `eet:resubmit --sale=ID --force` u tržby `Rejected`, listener `SaleReopened` vyhodí: tržba je `Unconfirmed`, nevznikl nový pokus ani job, výjimka je nahlášená a exit kód je `1`. `[R113, R64]`
 - [ ] `eet:status` se dvěma uvízlými tržbami před lhůtou (`warn_before_hours = 6`), listener `SaleDeadlineApproaching` vyhodí u tržby s nižším ID: druhá event dostane, výjimka je nahlášená, výstup obsahuje chybový řádek R53 (`Sale {ID} failed with an unexpected error; see the application log.`) s ID první tržby a exit kód je `1` (bez výjimky by byl `0`). `[R113, R54, R110]`
 
+- [ ] `resubmit()` na `Confirmed`, `Verified`, `Withdrawn` a čerstvé `Pending` vyhodí `NothingToResubmit` s ID tržby a stavem, nezaloží pokus, nevyvolá event ani nenaplánuje job a zámek je potom volný. Uvízlá `Pending` dostane pokus. `[R115]`
+- [ ] Souběh: hostitel drží instanci tržby `Unconfirmed`, v databázi je mezitím `Confirmed` (např. upravená jiným dotazem): `resubmit()` s touto instancí vyhodí `NothingToResubmit` se stavem `Confirmed` a nic neodešle (`assertNothingSent` / žádný HTTP požadavek). `[R115]`
+- [ ] `resubmit()` s obsazeným zámkem na `Confirmed` vyhodí `SaleLocked`, ne `NothingToResubmit`; uvnitř transakce hostitele vyhodí `ActiveDatabaseTransaction`. `[R115, R107, R72]`
+- [ ] `eet:resubmit --sale=ID` u tržby `Confirmed` vypíše `Sale {ID} skipped: nothing to resubmit (confirmed).` a skončí kódem `0`; job `ResubmitSale` pro tržbu `Confirmed` i `Withdrawn` skončí bez výjimky a bez pokusu. `[R115, R53, R43]`
+- [ ] Produkční tržba bez certifikátu (pokusy `CertificateUnavailable`): `isWithdrawable() = true`; `withdraw()` ji převede do `Withdrawn`, vyvolá jednou `SaleWithdrawn` s touto tržbou, záznamy pokusů zůstanou a žádný HTTP požadavek se neodešle. `[R116, R117]`
+- [ ] `isWithdrawable()` je `false` a `withdraw()` vyhodí `SaleNotWithdrawable` s ID tržby (stav beze změny, žádný event) pro: `Pending` bez pokusu (i uvízlou), `Unconfirmed` s pokusem `Timeout` (factory `unconfirmed()`), `Unconfirmed` s pokusem `CertificateUnavailable` a pozdějším pokusem `TransportError`, `Confirmed`, `Verified`, `Rejected` a `Withdrawn`. `[R117, R116]`
+- [ ] `withdraw()` s předem obsazeným zámkem vyhodí `SaleLocked` a nic nezmění; uvnitř `DB::transaction()` hostitele vyhodí `ActiveDatabaseTransaction` a nic nezmění; s neplatným `lock_store` vyhodí `InvalidConfiguration`. `[R116, R72, R68]`
+- [ ] Listener `SaleWithdrawn` vyhodí: `withdraw()` vyhodí tutéž instanci, tržba je `Withdrawn` a zámek je volný. `[R116]`
+- [ ] Stažená tržba: job `ResubmitSale` ani `eet:resubmit` bez `--sale` ji neodešlou; po lhůtě 48 h má `isOverdue() = false`, nepatří do `overdue()` ani `deadlineWithin()`, nevyvolá `SaleOverdue` ani `SaleDeadlineApproaching` a `eet:status` kvůli ní neskončí kódem `1`. `[R118]`
+- [ ] `register()` se stejnými daty po stažení vrátí staženou tržbu (stejné ID, stav `Withdrawn`) a nic neodešle; tatáž data s jiným EIČ (jiný poplatník) se zaevidují jako nová tržba. `[R118, R26]`
+- [ ] Ověřené `Potvrzeni` pokusu, jehož výsledek se zapisuje do stažené tržby, ji převede do `Confirmed` a vyvolá `SaleConfirmed` (simulace: tržba přepnutá do `Withdrawn` během odpovědi fake služby). `[R118, R67]`
+- [ ] `reverse()` stažené tržby projde (R49 stav originálu nekontroluje). `[R118, R49]`
+- [ ] `eet:withdraw ID --force` u tržby, kterou lze stáhnout, ji stáhne a skončí kódem `0`; bez `--force` s potvrzením otázky `Withdraw sale {ID}? It will never be sent to EET.` také; s odmítnutím nebo s `--no-interaction` bez `--force` nic nezmění a skončí kódem `1`; výstup před dotazem obsahuje ID, EIČ, pořadové číslo, `occurredAt` v tvaru EET, částku jako `100.00` a stav `unconfirmed`. U tržby `Confirmed` se otázka nepoloží. `[R119]`
+- [ ] `eet:withdraw` s neexistujícím ID, u tržby `Confirmed` (`SaleNotWithdrawable`) a s obsazeným zámkem skončí kódem `1` a nic nezmění; listener `SaleWithdrawn`, který vyhodí, vede k nahlášené výjimce, chybovému řádku R53 a kódu `1` (tržba zůstane `Withdrawn`). `[R119]`
+- [ ] `SaleStatus::Withdrawn` má neprázdný překlad v `cs` i `en`. `[R58]`
+- [ ] Factory `Sale::factory()->unsent()` vytvoří tržbu `Unconfirmed` s jedním pokusem `CertificateUnavailable` a `isWithdrawable() = true`; `withdrawn()` tržbu `Withdrawn` s jedním takovým pokusem; obě s `deadline_at` podle R109. `[R117, R116, R109]`
+
 ## Mimo rozsah
+
+- Stažení tržby, ze které mohla odejít zpráva (R117), a hromadné stažení
+  více tržeb (`eet:withdraw` bere jedno ID).
+- Značka „odesílá se“ před síťovým voláním (Q103 b); zbytkové riziko R117
+  uvede README.
+- `Eet::findSale()` napříč prostředími (Q98 → A); hostitel použije
+  `Sale::query()` (README).
 
 - Odesílání přímo z prohlížeče (CORS); balíček odesílá jen ze serveru.
 - Rozhodnutí, zda platba je evidovanou tržbou (kontaktní platba, kauce,

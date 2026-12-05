@@ -11,6 +11,7 @@ use Gunner42\LaravelEetModule\Events\SaleOverdue;
 use Gunner42\LaravelEetModule\Events\SaleRejected;
 use Gunner42\LaravelEetModule\Events\SaleReopened;
 use Gunner42\LaravelEetModule\Exceptions\InvalidConfiguration;
+use Gunner42\LaravelEetModule\Exceptions\NothingToResubmit;
 use Gunner42\LaravelEetModule\Exceptions\SaleLocked;
 use Gunner42\LaravelEetModule\Exceptions\SaleNotReopenable;
 use Gunner42\LaravelEetModule\Facades\Eet;
@@ -326,14 +327,16 @@ describe('resubmit()', function (): void {
             ->and(attemptsOf($sale))->toHaveCount(2);
     });
 
-    it('returns confirmed, verified and fresh pending sales unchanged [R45]', function (): void {
+    it('throws NothingToResubmit for confirmed and fresh pending sales and leaves them unchanged [R45, R115]', function (): void {
         Eet::fake();
         $confirmed = register(cashRegister());
         $pending = pendingSaleAfterCrash(frozenNow());
         $this->travelTo(frozenNow()->addSeconds(68));
 
-        expect(Eet::resubmit($confirmed)->status)->toBe(SaleStatus::Confirmed)
-            ->and(Eet::resubmit($pending)->status)->toBe(SaleStatus::Pending)
+        expect(fn (): Sale => Eet::resubmit($confirmed))->toThrow(NothingToResubmit::class)
+            ->and(fn (): Sale => Eet::resubmit($pending))->toThrow(NothingToResubmit::class)
+            ->and(freshSale($confirmed)->status)->toBe(SaleStatus::Confirmed)
+            ->and(freshSale($pending)->status)->toBe(SaleStatus::Pending)
             ->and(attemptsOf($confirmed))->toHaveCount(1)
             ->and(attemptsOf($pending))->toHaveCount(0);
     });
@@ -357,7 +360,8 @@ describe('resubmit()', function (): void {
         Eet::fake([FakeResponse::confirmed()]);
 
         $this->travelTo(frozenNow()->addSeconds(70));
-        expect(Eet::resubmit($sale)->status)->toBe(SaleStatus::Pending);
+        expect(fn (): Sale => Eet::resubmit($sale))->toThrow(NothingToResubmit::class)
+            ->and(freshSale($sale)->status)->toBe(SaleStatus::Pending);
 
         $this->travelTo(frozenNow()->addSeconds(71));
         expect(Eet::resubmit($sale)->status)->toBe(SaleStatus::Confirmed);

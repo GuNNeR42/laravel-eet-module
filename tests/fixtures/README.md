@@ -110,3 +110,9 @@ nástupci kromě uvedených výjimek vydala `ca.pem` a mají stejný AKI jako
 obnovované certifikáty.
 
 PEM soubory obsahují certifikát, nešifrovaný klíč a `ca.pem`.
+
+`CZ00000019-until-2027-06-30.pem` je zároveň produkční podpisový certifikát
+pro testy výběru certifikátu podle prostředí (R60; konstanta
+`PRODUCTION_CERTIFICATE` v `tests/Pest.php`). Certifikáty z `playground/`
+a `cash-register/` produkční politiku nemají, podepisují tedy jen tržby
+v `playground`.

@@ -13,6 +13,7 @@ use Gunner42\LaravelEetModule\Events\SaleRejected;
 use Gunner42\LaravelEetModule\Events\SaleReopened;
 use Gunner42\LaravelEetModule\Events\SaleUnconfirmed;
 use Gunner42\LaravelEetModule\Events\SaleVerified;
+use Gunner42\LaravelEetModule\Events\SaleWithdrawn;
 use Gunner42\LaravelEetModule\Facades\Eet;
 use Gunner42\LaravelEetModule\Models\CashRegister;
 use Gunner42\LaravelEetModule\Models\CashRegisterCertificate;
@@ -47,6 +48,14 @@ uses(TestCase::class)->in(__DIR__);
 const NOW = '2026-11-20T10:00:00+01:00';
 
 const TEST_CA_TRUST_STORE = 'response-ca/trust-store.pem';
+
+/**
+ * Production cash register certificate of CZ00000019 (own test CA, policy
+ * 1.2.203.19122063.10.1.102.0.1, valid 2026-06-30 – 2027-06-30). Only such a
+ * certificate signs production messages (R60); the playground certificates and
+ * tests/fixtures/cash-register have no production policy.
+ */
+const PRODUCTION_CERTIFICATE = 'renewal/CZ00000019-until-2027-06-30.pem';
 
 function frozenNow(): CarbonImmutable
 {
@@ -104,6 +113,14 @@ function importFixture(Taxpayer $taxpayer, string $fixture = 'playground/CZ00000
     return Eet::importCertificate($taxpayer, Fixtures::read($fixture), $password);
 }
 
+/**
+ * A certificate fixture of CZ00000019 that signs messages of the environment (R60).
+ */
+function certificateFixtureFor(Environment $environment): string
+{
+    return $environment === Environment::Production ? PRODUCTION_CERTIFICATE : 'playground/CZ00000019.pem';
+}
+
 function register(CashRegister $cashRegister, ?SaleData $data = null): Sale
 {
     return Eet::register($cashRegister, $data ?? saleData());
@@ -127,6 +144,7 @@ function fakeEetEvents(): void
         SaleOverdue::class,
         SaleDeadlineApproaching::class,
         SaleReopened::class,
+        SaleWithdrawn::class,
         SalePreflightWarned::class,
     ]);
 }
@@ -152,6 +170,23 @@ function fakeEetService(Closure $responder, string $globalTransactionId = 'bc626
 
         return $result;
     });
+}
+
+/**
+ * A production sale of CZ00000019 whose attempts all ended with
+ * CertificateUnavailable: the taxpayer has no certificate, so no message was
+ * sent (R16, R29). Queue::fake() must be active, so the job does not run.
+ */
+function unsentSale(string $sequenceNumber = '1', ?DateTimeInterface $occurredAt = null, int $attempts = 1): Sale
+{
+    fakeEetService(fn (SoapMessage $message): EetResponse => throw new RuntimeException('Nothing may be sent without a certificate.'));
+    $sale = register(cashRegister('CZ00000019', Environment::Production), saleData($sequenceNumber, $occurredAt));
+
+    for ($attempt = 1; $attempt < $attempts; $attempt++) {
+        Eet::resubmit(freshSale($sale));
+    }
+
+    return freshSale($sale);
 }
 
 /**

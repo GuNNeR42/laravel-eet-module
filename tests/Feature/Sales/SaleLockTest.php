@@ -7,6 +7,7 @@ use Gunner42\LaravelEetModule\Enums\Environment;
 use Gunner42\LaravelEetModule\Enums\SaleStatus;
 use Gunner42\LaravelEetModule\Exceptions\ActiveDatabaseTransaction;
 use Gunner42\LaravelEetModule\Exceptions\InvalidConfiguration;
+use Gunner42\LaravelEetModule\Exceptions\NothingToResubmit;
 use Gunner42\LaravelEetModule\Exceptions\SaleLocked;
 use Gunner42\LaravelEetModule\Facades\Eet;
 use Gunner42\LaravelEetModule\Jobs\ResubmitSale;
@@ -247,14 +248,13 @@ describe('resubmit() with a taken lock', function (): void {
         'rejected with code 3 with force' => [fn (): Sale => Sale::factory()->rejected(3)->create(), true],
     ]);
 
-    it('returns a confirmed sale unchanged and without an exception while the lock is free [R107, R45]', function (): void {
+    it('throws NothingToResubmit for a confirmed sale while the lock is free and leaves it unchanged [R107, R45, R115]', function (): void {
         Eet::fake();
         $sale = register(cashRegister());
 
-        $returned = Eet::resubmit(freshSale($sale));
-
-        expect($returned->status)->toBe(SaleStatus::Confirmed)
-            ->and($returned->confirmation_code)->toBe($sale->confirmation_code)
+        expect(fn (): Sale => Eet::resubmit(freshSale($sale)))->toThrow(NothingToResubmit::class)
+            ->and(freshSale($sale)->status)->toBe(SaleStatus::Confirmed)
+            ->and(freshSale($sale)->confirmation_code)->toBe($sale->confirmation_code)
             ->and(attemptsOf($sale))->toHaveCount(1)
             ->and(freshSale($sale)->isLocked())->toBeFalse();
     });

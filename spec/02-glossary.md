@@ -53,6 +53,9 @@
 | Nesrovnalost, která evidenci zablokuje | `SaleDataProblem` (enum) | – | – |
 | Uvízlá tržba | – (`Pending` po hranici R63) | – | stuck, orphan |
 | Znovuotevření odmítnuté tržby | `SaleReopened` (event), `SaleNotReopenable` | – | retry, unreject |
+| Stažení neodeslané tržby | `withdraw()`, `WithdrawSale`, `SaleStatus::Withdrawn`, `SaleWithdrawn` (event), `SaleNotWithdrawable`, `isWithdrawable()`, `eet:withdraw` | – | cancel, void, delete, storno (storno je nová záporná tržba) |
+| Nic k odeslání (volání neprovedlo pokus) | `NothingToResubmit` | – | already done, noop |
+| Produkční / neprodukční certifikát (prostředí certifikátu) | `hasProductionPolicy()` | – | live certificate, test certificate |
 | Důvod neúspěšného importu certifikátu | `CertificateProblem` (enum) | – | – |
 | Volání uvnitř otevřené DB transakce | `ActiveDatabaseTransaction` (výjimka) | – | – |
 | Pořadí vyhodnocení odpovědi | – (R71) | – | – |

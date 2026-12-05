@@ -15,6 +15,7 @@ use Gunner42\LaravelEetModule\Actions\RenewCertificate;
 use Gunner42\LaravelEetModule\Actions\ResubmitSale;
 use Gunner42\LaravelEetModule\Actions\ReverseSale;
 use Gunner42\LaravelEetModule\Actions\VerifyConnection;
+use Gunner42\LaravelEetModule\Actions\WithdrawSale;
 use Gunner42\LaravelEetModule\Data\ReversalData;
 use Gunner42\LaravelEetModule\Data\SaleData;
 use Gunner42\LaravelEetModule\Data\SaleMessage;
@@ -96,6 +97,14 @@ class Eet
     public function resubmit(Sale $sale, bool $force = false): Sale
     {
         return app(ResubmitSale::class)->handle($sale, $force);
+    }
+
+    /**
+     * Withdraws an Unconfirmed sale from which no message was sent (R116).
+     */
+    public function withdraw(Sale $sale): Sale
+    {
+        return app(WithdrawSale::class)->handle($sale);
     }
 
     public function verifyConnection(CashRegister $cashRegister): VerificationResult

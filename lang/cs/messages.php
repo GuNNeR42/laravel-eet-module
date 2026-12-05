@@ -30,6 +30,7 @@ return [
         'Verified' => 'Ověřená',
         'Unconfirmed' => 'Nepotvrzená',
         'Rejected' => 'Odmítnutá',
+        'Withdrawn' => 'Stažená',
     ],
 
     'attempt_outcomes' => [

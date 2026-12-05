@@ -8,6 +8,7 @@ use Gunner42\LaravelEetModule\Actions\NotifyOverdueSale;
 use Gunner42\LaravelEetModule\Actions\ResubmitSale;
 use Gunner42\LaravelEetModule\Actions\ResubmitUnconfirmedSale;
 use Gunner42\LaravelEetModule\Exceptions\InvalidConfiguration;
+use Gunner42\LaravelEetModule\Exceptions\NothingToResubmit;
 use Gunner42\LaravelEetModule\Exceptions\SaleLocked;
 use Gunner42\LaravelEetModule\Exceptions\SaleNotReopenable;
 use Gunner42\LaravelEetModule\Models\Sale;
@@ -97,8 +98,6 @@ final class ResubmitCommand extends Command
 
     private function process(Sale $sale, bool $force, ResubmitSale $resubmit, NotifyOverdueSale $notifyOverdue): void
     {
-        $attemptsBefore = $sale->attempts()->count();
-
         try {
             $sale = $resubmit->handle($sale, $force);
             $notifyOverdue->handle($sale);
@@ -114,6 +113,10 @@ final class ResubmitCommand extends Command
             }
 
             return;
+        } catch (NothingToResubmit $exception) {
+            $this->line("Sale {$sale->id} skipped: nothing to resubmit ({$exception->status->value}).");
+
+            return;
         } catch (SaleNotReopenable $exception) {
             $this->error("Sale {$sale->id} cannot be reopened without --force (error code ".($exception->errorCode ?? 'unknown').').');
             $this->failed = true;
@@ -121,12 +124,6 @@ final class ResubmitCommand extends Command
             return;
         } catch (Throwable $exception) {
             $this->unexpected($sale, $exception);
-
-            return;
-        }
-
-        if ($sale->attempts()->count() === $attemptsBefore) {
-            $this->line("Sale {$sale->id} skipped ({$sale->status->label()}).");
 
             return;
         }

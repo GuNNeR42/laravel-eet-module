@@ -336,6 +336,18 @@ it('imports a playground certificate for a production taxpayer without checking 
         ->and(taxpayer()->environment)->toBe(Environment::Production);
 });
 
+it('imports a production certificate for a playground taxpayer and a playground one for a production taxpayer without changing their environment [R60]', function (): void {
+    $production = importFixture(taxpayer('CZ00000019', Environment::Playground), PRODUCTION_CERTIFICATE);
+    $playground = importFixture(taxpayer('CZ683555118', Environment::Production), 'playground/CZ683555118.pem');
+
+    expect($production->exists)->toBeTrue()
+        ->and($production->hasProductionPolicy())->toBeTrue()
+        ->and($playground->exists)->toBeTrue()
+        ->and($playground->hasProductionPolicy())->toBeFalse()
+        ->and(taxpayer('CZ00000019')->fresh()?->environment)->toBe(Environment::Playground)
+        ->and(taxpayer('CZ683555118')->fresh()?->environment)->toBe(Environment::Production);
+});
+
 it('reports a usable certificate whose key can be decrypted [R69]', function (): void {
     expect(importFixture(taxpayer())->isUsable())->toBeTrue();
 });

@@ -88,6 +88,7 @@ final class SendSaleAttempt
             $signed = $this->certificates->withCertificate(
                 $sale->taxpayer,
                 $sale->cashRegister,
+                $sale->environment,
                 fn (CashRegisterCertificate $selected, #[SensitiveParameter] OpenSSLAsymmetricKey $key): array => [
                     $selected,
                     $this->signer->sign($this->builder->envelope($header, $data), $selected->certificate, $key),

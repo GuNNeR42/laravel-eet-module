@@ -1,6 +1,32 @@
 # Release Notes
 
-## [Unreleased](https://github.com/gunner42/laravel-eet-module/compare/v2.1.0...main)
+## [Unreleased](https://github.com/gunner42/laravel-eet-module/compare/v2.2.0...main)
+
+## [v2.2.0](https://github.com/gunner42/laravel-eet-module/compare/v2.1.0...v2.2.0) - 2026-12-05
+
+### Breaking
+
+- `Eet::resubmit()` and `Actions\ResubmitSale::handle()` throw the new `NothingToResubmit` exception (`int $saleId`, `SaleStatus $status`) when the sale has nothing to send under its lock (`Confirmed`, `Verified`, `Withdrawn` or a fresh `Pending`), instead of returning the sale unchanged (#15). A returned sale now always carries the attempt made by that call. The resubmission job and `eet:resubmit` without `--sale` skip such a sale silently; `eet:resubmit --sale=ID` prints `Sale {ID} skipped: nothing to resubmit ({status}).` without affecting the exit code. Released as a minor version despite this change.
+
+### Added
+
+- Withdrawing a sale that never reached EET (#18): `Eet::withdraw(Sale): Sale`, `Actions\WithdrawSale`, the final status `SaleStatus::Withdrawn`, the `SaleWithdrawn` event, the `SaleNotWithdrawable` exception (`int $saleId`), `Sale::isWithdrawable()` and the `eet:withdraw {sale} {--force}` command (asks for confirmation; exit 0 when withdrawn, 1 otherwise). Only an `Unconfirmed` sale whose attempts all ended with `CertificateUnavailable` (nothing was sent) can be withdrawn; it throws `SaleLocked` while an attempt holds the sale lock and `ActiveDatabaseTransaction` inside a database transaction. A withdrawn sale is never sent, is excluded from overdue and deadline checks and only counts in `eet:status`. Withdrawing does not fulfil the obligation to register the sale: register it again with a new sequence number. `register()` with the same data returns the withdrawn sale.
+- Sale factory states `unsent()` and `withdrawn()`.
+- README: looking up a sale by its identity, verifying the production connection with `eet:verify` before going live, and why `register()` after `changeEnvironment()` creates a binding production sale (#16).
+
+### Changed
+
+- A certificate is selected for signing only from the environment the message goes to (#14): a production sale (and `verifyConnection()` of a production taxpayer) is signed only by a production certificate (`hasProductionPolicy()`), a playground sale only by another certificate. This applies to the pinned certificate too. A production sale with only a playground certificate now ends with `CertificateUnavailable` and is retried, instead of being sent and rejected with code 4. Importing a certificate of the other environment is still allowed.
+
+### Fixed
+
+- `createTaxpayer()`, `createRegistrationUnit()`, `createCashRegister()` and `importCertificate()` called inside a host database transaction no longer leave it unusable after a duplicate (#17): the insert runs in a savepoint, so the host can catch `Duplicate*` and continue. A concurrency error during the certificate import no longer exposes the certificate or the encrypted private key in the exception message.
+
+### Upgrade
+
+- No migration is needed.
+- Code that calls `Eet::resubmit()` must catch `NothingToResubmit`.
+- Production taxpayers need a production certificate (`hasProductionPolicy()`). Without one, production sales stay `Unconfirmed` with `CertificateUnavailable` attempts until one is imported; `eet:status` lists them once they are overdue.
 
 ## [v2.1.0](https://github.com/gunner42/laravel-eet-module/compare/v2.0.0...v2.1.0) - 2026-12-03
 

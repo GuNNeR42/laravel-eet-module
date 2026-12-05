@@ -5,9 +5,9 @@
 > kód. Změna kontraktu je pro hostitelské aplikace breaking change
 > (**BREAKING**).
 >
-> Pravidla: `R1–R18`, `R59–R60`, `R69–R70` v
+> Pravidla: `R1–R18`, `R59–R60`, `R69–R70`, `R114` v
 > `spec/11-poplatnik-a-certifikat.md`; `R19–R58`, `R61–R68`, `R71–R72`,
-> `R107–R111`, `R113` v `spec/20-evidence-trzby.md`; `R90–R106` ve
+> `R107–R111`, `R113`, `R115–R120` v `spec/20-evidence-trzby.md`; `R90–R106` ve
 > `spec/12-obnova-certifikatu.md` (issue #2 v původním repu, nic z toho není BREAKING);
 > `R112` v sekci 6 tohoto souboru (issue #11, oprava chyby, není BREAKING).
 >
@@ -32,6 +32,33 @@
 >   (i chybu databáze, Q93), pokračuje dalšími tržbami a skončí kódem 1;
 > - `eet:resubmit` a `eet:status` ji počítají jako neočekávanou výjimku
 >   (exit 1).
+>
+> **Verze 2.2.0** (issues #14, #15, #17, #18; Q97–Q108). Vydává se jako
+> 2.2.0, ačkoli obsahuje BREAKING změnu (Q107 → B); changelog ji tak
+> výslovně označí.
+> - **BREAKING** (R115): `resubmit()` u tržby `Confirmed`, `Verified`,
+>   `Withdrawn` nebo čerstvé `Pending` vyhodí `NothingToResubmit` místo
+>   vrácení tržby beze změny.
+> - Changed (R60, R16): certifikát se pro podpis vybírá jen z prostředí
+>   zprávy (produkční ⇔ `hasProductionPolicy()`). Produkční tržba s jediným
+>   playground certifikátem skončí `CertificateUnavailable` (opakuje se)
+>   místo odeslání a odmítnutí kódem 4.
+> - Fixed (R114): `createTaxpayer()`, `createRegistrationUnit()`,
+>   `createCashRegister()` a `importCertificate()` nechají po duplicitě
+>   transakci hostitele použitelnou (savepoint).
+> - Added (R116–R120): `withdraw()`, akce `WithdrawSale`, stav
+>   `SaleStatus::Withdrawn`, event `SaleWithdrawn`, výjimky
+>   `SaleNotWithdrawable` a `NothingToResubmit`, `Sale::isWithdrawable()`,
+>   příkaz `eet:withdraw`, factory stavy `unsent()` a `withdrawn()`. Nový
+>   stav nepotřebuje migraci (sloupec `status` je string).
+> - README (Q98 → A, implementer): ukázka dotazu na tržbu podle identity
+>   (EIČ, číslo evidenční jednotky, označení pokladního zařízení, pořadové
+>   číslo, případně `occurred_at`) přes `Sale::query()` bez ohledu na
+>   prostředí; doporučení ověřit spojení v produkci přes `eet:verify` /
+>   `verifyConnection()` před ostrým provozem; upozornění, že po
+>   `changeEnvironment()` se tržby z playgroundu samy znovu neodešlou
+>   (R23, R59), ale nové `register()` se stejnými daty založí závaznou
+>   tržbu v produkci (R26). Dále body R120 a nové chování R60 a R115.
 
 Namespace: `Gunner42\LaravelEetModule\`. Níže se uvádí relativně.
 
@@ -48,17 +75,18 @@ routy ani pohledy.
 
 | Metoda | Návrat | Výjimky | Pravidla |
 |---|---|---|---|
-| `createTaxpayer(string $eic, ?string $name = null, ?Enums\Environment $environment = null)` | `Models\Taxpayer` | `InvalidEic`, `DuplicateTaxpayer`, `InvalidConfiguration` | R1–R2, R59, R68 |
+| `createTaxpayer(string $eic, ?string $name = null, ?Enums\Environment $environment = null)` | `Models\Taxpayer` | `InvalidEic`, `DuplicateTaxpayer`, `InvalidConfiguration` | R1–R2, R59, R68, R114 |
 | `changeEnvironment(Models\Taxpayer $taxpayer, Enums\Environment $environment)` | `Models\Taxpayer` | `InvalidConfiguration` | R59, R68 |
-| `createRegistrationUnit(Models\Taxpayer $taxpayer, int $number, ?string $name = null)` | `Models\RegistrationUnit` | `InvalidIdentifier`, `DuplicateRegistrationUnit` | R3–R5 |
-| `createCashRegister(Models\RegistrationUnit $unit, string $identifier, ?string $name = null, ?Models\CashRegisterCertificate $certificate = null)` | `Models\CashRegister` | `InvalidIdentifier`, `DuplicateCashRegister`, `CertificateTaxpayerMismatch` | R6–R8 |
-| `importCertificate(Models\Taxpayer $taxpayer, #[\SensitiveParameter] string $contents, #[\SensitiveParameter] ?string $password = null)` | `Models\CashRegisterCertificate` | `InvalidCertificate` | R9–R15, R70 |
+| `createRegistrationUnit(Models\Taxpayer $taxpayer, int $number, ?string $name = null)` | `Models\RegistrationUnit` | `InvalidIdentifier`, `DuplicateRegistrationUnit` | R3–R5, R114 |
+| `createCashRegister(Models\RegistrationUnit $unit, string $identifier, ?string $name = null, ?Models\CashRegisterCertificate $certificate = null)` | `Models\CashRegister` | `InvalidIdentifier`, `DuplicateCashRegister`, `CertificateTaxpayerMismatch` | R6–R8, R114 |
+| `importCertificate(Models\Taxpayer $taxpayer, #[\SensitiveParameter] string $contents, #[\SensitiveParameter] ?string $password = null)` | `Models\CashRegisterCertificate` | `InvalidCertificate` | R9–R15, R60, R70, R114 |
 | `supportsLegacyPkcs12()` | `bool` | – | R70 |
 | `renewCertificate(Models\CashRegisterCertificate $certificate)` | `?Models\CertificateRenewal` (`null` = zámek obsazen, R104) | `CertificateNotRenewable`, `InvalidConfiguration`, `ActiveDatabaseTransaction` | R90–R104 |
 | `register(Models\CashRegister $cashRegister, Data\SaleData $data)` | `Models\Sale` | `InvalidSaleData`, `DuplicateSequenceNumber`, `InvalidConfiguration`, `ActiveDatabaseTransaction` | R19–R47, R61–R68, R113 |
 | `reverse(Models\Sale $original, Data\ReversalData $data)` | `Models\Sale` | jako `register` + `InvalidAmount`, `ReversalTaxpayerMismatch`, `ReversalEnvironmentMismatch` | R48–R50, R113 |
-| `resubmit(Models\Sale $sale, bool $force = false)` | `Models\Sale` | `InvalidConfiguration`, `SaleNotReopenable`, `SaleLocked` (**BREAKING**), `ActiveDatabaseTransaction` | R45, R63, R64, R72, R107, R113 |
-| `verifyConnection(Models\CashRegister $cashRegister)` | `Data\VerificationResult` | `InvalidConfiguration` | R47 |
+| `resubmit(Models\Sale $sale, bool $force = false)` | `Models\Sale` | `InvalidConfiguration`, `SaleNotReopenable`, `SaleLocked` (**BREAKING**), `NothingToResubmit` (**BREAKING**, 2.2.0), `ActiveDatabaseTransaction` | R45, R63, R64, R72, R107, R113, R115 |
+| `withdraw(Models\Sale $sale)` | `Models\Sale` (stav `Withdrawn`) | `InvalidConfiguration`, `ActiveDatabaseTransaction`, `SaleLocked`, `SaleNotWithdrawable` | R68, R72, R116–R118 |
+| `verifyConnection(Models\CashRegister $cashRegister)` | `Data\VerificationResult` | `InvalidConfiguration` | R47, R60 |
 | `fake(array<int, Testing\FakeResponse> $responses = [])` | `Testing\EetFake` | `\LogicException` mimo testy | R57 |
 | `createMessageUuidsUsing(?callable(): string $factory)` | `void` | `\LogicException` mimo testy | R29 |
 | `assertSent(?callable(Data\SaleMessage): bool $callback = null)`, `assertSentCount(int $count)`, `assertNothingSent()` | `void` | `PHPUnit\Framework\AssertionFailedError` (jen po `fake()`) | R57 |
@@ -76,7 +104,7 @@ Facade deleguje na tyto třídy. Hostitel je smí volat přímo; signatura
 
 `CreateTaxpayer`, `ChangeTaxpayerEnvironment`, `CreateRegistrationUnit`, `CreateCashRegister`,
 `ImportCertificate`, `RenewCertificate`, `RegisterSale`, `ReverseSale`, `ResubmitSale` (jeden
-pokus; jinou třídou je job), `VerifyConnection`, `PruneRawMessages`
+pokus; jinou třídou je job), `WithdrawSale` (R116), `VerifyConnection`, `PruneRawMessages`
 (`handle(int $days): int` = počet upravených pokusů).
 
 ## 3. Data a hodnotové objekty
@@ -134,7 +162,7 @@ Každý enum má `label(): string` (překlad, R58).
 
 | Enum | Backing | Hodnoty |
 |---|---|---|
-| `SaleStatus` | string | `Pending='pending'`, `Confirmed='confirmed'`, `Verified='verified'`, `Unconfirmed='unconfirmed'`, `Rejected='rejected'` |
+| `SaleStatus` | string | `Pending='pending'`, `Confirmed='confirmed'`, `Verified='verified'`, `Unconfirmed='unconfirmed'`, `Rejected='rejected'`, `Withdrawn='withdrawn'` (R116) |
 | `AttemptOutcome` | string | `Confirmed`, `Verified`, `Rejected`, `TemporaryError`, `AmbiguousError`, `Timeout`, `TransportError`, `InvalidResponseSignature`, `ResponseMismatch`, `CertificateUnavailable` (hodnota = snake_case klíče) |
 | `SendingMode` | string | `Live='live'`, `Verification='verification'` |
 | `Environment` | string | `Playground='playground'`, `Production='production'` |
@@ -166,7 +194,9 @@ nikdy neobsahují privátní klíč ani heslo (R15).
 | `ReversalTaxpayerMismatch` | – | R49 |
 | `ReversalEnvironmentMismatch` | – | R49 |
 | `SaleNotReopenable` | `?int $errorCode` | R64 |
-| `SaleLocked` | `int $saleId` | R45, R107 |
+| `SaleLocked` | `int $saleId` | R45, R107, R116 |
+| `NothingToResubmit` | `int $saleId`, `Enums\SaleStatus $status` | R45, R115 |
+| `SaleNotWithdrawable` | `int $saleId` | R116, R117 |
 | `InvalidConfiguration` | `string $key` | R32, R35, R43, R66, R68 |
 
 ## 6. Modely (`Models\*`) a tabulky
@@ -229,7 +259,7 @@ Relace: `registrationUnit()`, `certificate()`, `sales()`. Accessor `taxpayer`.
 | `private_key` | text | cast `encrypted`, `$hidden` |
 
 Metody `isValidAt(\DateTimeInterface $moment): bool` a `isUsable(): bool` (klíč jde dešifrovat, R69).
-Navíc (R90–R96): `hasProductionPolicy(): bool` (OID `1.2.203.19122063.10.1.…`), `isInRenewalWindow(): bool` (podle `now()` a `renewal.days_before_expiry`), relace `renewals()` (HasMany `CertificateRenewal`), `successor(): ?CashRegisterCertificate` (nástupce z obnovy `Acknowledging`/`Completed`), `predecessor(): ?CashRegisterCertificate`, `latestRenewal(): ?CertificateRenewal` (nejvyšší `id`). Tabulka se nemění.
+Navíc (R90–R96): `hasProductionPolicy(): bool` (OID `1.2.203.19122063.10.1.…`; určuje i prostředí certifikátu pro podpis, R60), `isInRenewalWindow(): bool` (podle `now()` a `renewal.days_before_expiry`), relace `renewals()` (HasMany `CertificateRenewal`), `successor(): ?CashRegisterCertificate` (nástupce z obnovy `Acknowledging`/`Completed`), `predecessor(): ?CashRegisterCertificate`, `latestRenewal(): ?CertificateRenewal` (nejvyšší `id`). Tabulka se nemění.
 
 ### `CertificateRenewal` → `eet_certificate_renewals` (R92–R102)
 
@@ -278,7 +308,7 @@ Relace `certificate()`, `successor()`. Nejvýš jedna aktivní obnova na certifi
 Unique `(environment, eic, registration_unit_number, cash_register_identifier,
 sequence_number, occurred_at)` (R27).
 Metody: `hasValidConfirmationCode(): bool`, `preflightWarnings(): list<PreflightWarning>`, `warnings(): Collection<int,
-Warning>`, `isOverdue(): bool` (`true`, právě když je tržba v ostrém módu, v produkci, `Unconfirmed` nebo uvízlá podle R63 a `deadline_at` < `now()`), `isLocked(): bool` (R107; `InvalidConfiguration` při neplatném `lock_store`), `isReopenable(): bool` (R108). Relace: `taxpayer()`, `cashRegister()`,
+Warning>`, `isOverdue(): bool` (`true`, právě když je tržba v ostrém módu, v produkci, `Unconfirmed` nebo uvízlá podle R63 a `deadline_at` < `now()`), `isLocked(): bool` (R107; `InvalidConfiguration` při neplatném `lock_store`), `isReopenable(): bool` (R108), `isWithdrawable(): bool` (R117). Relace: `taxpayer()`, `cashRegister()`,
 `attempts()`, `reversedSale()`, `reversals()`, `rejectingAttempt(): BelongsTo<SubmissionAttempt>` (R108).
 Scopes (R111): `overdue()` (tržby s `isOverdue() = true`),
 `deadlineWithin(int $hours)` (tržby před lhůtou pro N = `$hours`, bez tržeb po
@@ -308,7 +338,9 @@ prostředí je `production` a mód `live`, pokud stav neříká jinak):
 - `rejected(int $errorCode = 3)`: `Rejected`, odmítající pokus s výsledkem `Rejected` a tímto kódem (2, 3, 4, 6 nebo 7);
 - `ambiguousRejected(int $errorCode = 8)`: `Rejected` po limitu R41, odmítající pokus s výsledkem `AmbiguousError` a tímto kódem (0, 8 nebo neznámý);
 - `playground()`: `Confirmed` v prostředí `playground` u poplatníka s prostředím `playground`, `isTest = true`, POK `…-ff`, pokus `Confirmed` s `test = true`;
-- `overdue()`: `unconfirmed()` s `occurredAt` = `now()` − 49 h, produkce, ostrý mód.
+- `overdue()`: `unconfirmed()` s `occurredAt` = `now()` − 49 h, produkce, ostrý mód;
+- `unsent()`: `Unconfirmed`, jeden pokus `CertificateUnavailable` (bez certifikátu, `wasSent() = false`), takže `isWithdrawable() = true` (R117);
+- `withdrawn()`: `Withdrawn`, jeden pokus `CertificateUnavailable` (R116).
 
 Všechny stavy i factory bez stavu vyplní `deadline_at` podle `occurred_at` (R109).
 
@@ -329,6 +361,7 @@ Eventy tržeb mají `public readonly Models\Sale $sale` a vyvolávají se po com
 | `SaleOverdue` | – |
 | `SaleDeadlineApproaching` | – (R110) |
 | `SaleReopened` | – |
+| `SaleWithdrawn` | – (R116) |
 | `SalePreflightWarned` | `list<Enums\PreflightWarning> $warnings` (jen nová) |
 
 Eventy obnovy certifikátu (po commitu, bez `$sale`, `SerializesModels`):
@@ -358,6 +391,7 @@ naplánování dalšího jobu předá do `report()` a skončí úspěšně (R113
 | `eet:resubmit {--sale=*} {--force}` | 0 nic nezůstalo `Unconfirmed`, žádné znovuotevření neselhalo a žádné ID nechybělo (tržba přeskočená kvůli zámku, i `--sale` se `SaleLocked`, kód neovlivní) a žádná tržba neskončila neočekávanou výjimkou, ani z listeneru; 1 jinak | R53, R63, R64, R107, R113 |
 | `eet:status` | 0 nic z výčtu R54 a R106 nenastalo (po lhůtě, produkční `Rejected`, varování k módu, podpisovému certifikátu, trust store a fake tržbám, certifikát v okně obnovy bez nástupce, obnova `Failed` nebo `UnknownPendingRequest`) a kontrola R44/R110 žádné tržby neskončila výjimkou; 1 jinak | R54, R106, R113 |
 | `eet:prune {--days=}` | 0 OK, 1 `InvalidConfiguration` (R68) | R52 |
+| `eet:withdraw {sale} {--force}` | 0 tržba stažená; 1 neexistující ID, nepotvrzeno (i `--no-interaction` bez `--force`), `SaleNotWithdrawable`, `SaleLocked`, `InvalidConfiguration` nebo jiná výjimka (i z listeneru) | R119 |
 
 Balíček sám nic neplánuje. README doporučí hostiteli naplánovat
 `eet:resubmit` a `eet:status` jako pojistku a `eet:certificate:renew` denně.

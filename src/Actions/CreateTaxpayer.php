@@ -10,9 +10,11 @@ use Gunner42\LaravelEetModule\Exceptions\InvalidEic;
 use Gunner42\LaravelEetModule\Models\Taxpayer;
 use Gunner42\LaravelEetModule\Services\ConfigurationValidator;
 use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Support\Facades\DB;
 
 /**
- * Creates a taxpayer (R1, R2, R59).
+ * Creates a taxpayer (R1, R2, R59). The insert runs in its own savepoint,
+ * so a duplicate leaves a host transaction usable (R114).
  */
 final class CreateTaxpayer
 {
@@ -31,11 +33,11 @@ final class CreateTaxpayer
         }
 
         try {
-            return Taxpayer::query()->create([
+            return DB::transaction(static fn (): Taxpayer => Taxpayer::query()->create([
                 'eic' => $eic,
                 'name' => $name,
                 'environment' => $environment ?? Environment::from((string) config('laravel-eet-module.default_environment')),
-            ]);
+            ]));
         } catch (UniqueConstraintViolationException) {
             throw new DuplicateTaxpayer;
         }

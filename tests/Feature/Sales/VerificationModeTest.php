@@ -101,8 +101,11 @@ it('rejects a verification sequence number outside the mask [R47, R68]', functio
     Eet::assertNothingSent();
 });
 
-it('signs the verification message and sends it to the current environment of the taxpayer [R47, R16, R31]', function (): void {
+it('signs the verification message with a certificate of the current environment of the taxpayer and sends it there [R47, R16, R31, R60]', function (): void {
     importFixture(taxpayer('CZ00000019', Environment::Playground));
+    // a playground certificate with a later validTo than the production one
+    importFixture(taxpayer(), 'cash-register/CZ00000019-until-2027-12-31.pem');
+    importFixture(taxpayer(), PRODUCTION_CERTIFICATE);
     $cashRegister = cashRegister();
     Eet::changeEnvironment(taxpayer(), Environment::Production);
     fakeEetService(fn (SoapMessage $message): EetResponse => EetResponse::error($message->uuid(), 0, 'Datovou zpravu evidovane trzby v overovacim modu se podarilo zpracovat')
@@ -115,7 +118,7 @@ it('signs the verification message and sends it to the current environment of th
     expect(Http::recorded()[0][0]->url())->toBe('https://trzbyeet.gov.cz/eet/services/EETServiceSOAP/v4')
         ->and($message->header()['overeni'])->toBe('true')
         ->and($message->verifySignature()['valid'])->toBeTrue()
-        ->and($message->tokenFingerprint())->toBe(Fixtures::fingerprint('playground/CZ00000019.cert.pem'))
+        ->and($message->tokenFingerprint())->toBe(Fixtures::fingerprint(PRODUCTION_CERTIFICATE))
         ->and($result->outcome)->toBe(AttemptOutcome::Verified)
         ->and($result->errorCode)->toBe(0)
         ->and($result->errorMessage)->toBe('Datovou zpravu evidovane trzby v overovacim modu se podarilo zpracovat')
@@ -125,6 +128,31 @@ it('signs the verification message and sends it to the current environment of th
         ->and($result->globalTransactionId)->toBe('gid-verify-1')
         ->and(Sale::query()->count())->toBe(0)
         ->and(SubmissionAttempt::query()->count())->toBe(0);
+});
+
+it('signs the verification message of a playground taxpayer with a playground certificate although a production certificate has a later validTo [R47, R60]', function (): void {
+    $taxpayer = taxpayer();
+    importFixture($taxpayer, PRODUCTION_CERTIFICATE);
+    importFixture($taxpayer, 'playground/CZ00000019.pem');
+    fakeEetService(fn (SoapMessage $message): EetResponse => EetResponse::error($message->uuid(), 0)->test('true'));
+
+    $result = Eet::verifyConnection(cashRegister());
+
+    expect(sentSoapMessages())->toHaveCount(1)
+        ->and(sentSoapMessages()[0]->tokenFingerprint())->toBe(Fixtures::fingerprint('playground/CZ00000019.cert.pem'))
+        ->and(Http::recorded()[0][0]->url())->toBe('https://pg.trzbyeet.gov.cz/eet/services/EETServiceSOAP/v4')
+        ->and($result->outcome)->toBe(AttemptOutcome::Verified);
+});
+
+it('sends no verification message of a production taxpayer that has only a playground certificate [R47, R60, R16]', function (): void {
+    importFixture(taxpayer('CZ00000019', Environment::Production), 'playground/CZ00000019.pem');
+    fakeEetService(fn (SoapMessage $message): EetResponse => EetResponse::error($message->uuid(), 0));
+
+    $result = Eet::verifyConnection(cashRegister('CZ00000019', Environment::Production));
+
+    expect(Http::recorded())->toHaveCount(0)
+        ->and($result->outcome)->toBe(AttemptOutcome::CertificateUnavailable)
+        ->and(Sale::query()->count())->toBe(0);
 });
 
 it('returns the outcome, code and text of a rejected verification [R47]', function (): void {

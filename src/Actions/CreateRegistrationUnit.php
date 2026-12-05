@@ -9,9 +9,11 @@ use Gunner42\LaravelEetModule\Exceptions\InvalidIdentifier;
 use Gunner42\LaravelEetModule\Models\RegistrationUnit;
 use Gunner42\LaravelEetModule\Models\Taxpayer;
 use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Support\Facades\DB;
 
 /**
- * Creates a registration unit of a taxpayer (R3–R5).
+ * Creates a registration unit of a taxpayer (R3–R5). The insert runs in its
+ * own savepoint, so a duplicate leaves a host transaction usable (R114).
  */
 final class CreateRegistrationUnit
 {
@@ -26,7 +28,7 @@ final class CreateRegistrationUnit
         }
 
         try {
-            return $taxpayer->registrationUnits()->create(['number' => $number, 'name' => $name]);
+            return DB::transaction(static fn (): RegistrationUnit => $taxpayer->registrationUnits()->create(['number' => $number, 'name' => $name]));
         } catch (UniqueConstraintViolationException) {
             throw new DuplicateRegistrationUnit;
         }

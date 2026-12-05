@@ -40,7 +40,7 @@ beforeEach(function (): void {
 function capturedOptions(Environment $environment = Environment::Playground): array
 {
     $captured = [];
-    importFixture(taxpayer('CZ00000019', $environment));
+    importFixture(taxpayer('CZ00000019', $environment), certificateFixtureFor($environment));
     fakeEetService(function (SoapMessage $message, Request $request, array $options) use (&$captured, $environment): EetResponse {
         $captured = $options;
 
@@ -57,7 +57,7 @@ function capturedOptions(Environment $environment = Environment::Playground): ar
  */
 function saleWithHttpResult(Closure $result, Environment $environment = Environment::Playground): Sale
 {
-    importFixture(taxpayer('CZ00000019', $environment));
+    importFixture(taxpayer('CZ00000019', $environment), certificateFixtureFor($environment));
     Http::preventStrayRequests();
     Http::fake(fn (Request $request): PromiseInterface => $result(new SoapMessage($request->body()), $request));
 
@@ -94,7 +94,7 @@ function expectInvalidConfigurationOnRegister(string $key, array $config, Enviro
 
 it('posts to the endpoint of the sale environment with the SOAP headers [R32]', function (string $environmentName, string $url): void {
     $environment = Environment::from($environmentName);
-    importFixture(taxpayer('CZ00000019', $environment));
+    importFixture(taxpayer('CZ00000019', $environment), certificateFixtureFor($environment));
     failingEetService(-1, $environment);
 
     register(cashRegister('CZ00000019', $environment));

@@ -17,6 +17,7 @@ use Illuminate\Support\Facades\Facade;
  * @method static \Gunner42\LaravelEetModule\Models\Sale register(\Gunner42\LaravelEetModule\Models\CashRegister $cashRegister, \Gunner42\LaravelEetModule\Data\SaleData $data)
  * @method static \Gunner42\LaravelEetModule\Models\Sale reverse(\Gunner42\LaravelEetModule\Models\Sale $original, \Gunner42\LaravelEetModule\Data\ReversalData $data)
  * @method static \Gunner42\LaravelEetModule\Models\Sale resubmit(\Gunner42\LaravelEetModule\Models\Sale $sale, bool $force = false)
+ * @method static \Gunner42\LaravelEetModule\Models\Sale withdraw(\Gunner42\LaravelEetModule\Models\Sale $sale)
  * @method static \Gunner42\LaravelEetModule\Data\VerificationResult verifyConnection(\Gunner42\LaravelEetModule\Models\CashRegister $cashRegister)
  * @method static \Gunner42\LaravelEetModule\Testing\EetFake fake(array<int, \Gunner42\LaravelEetModule\Testing\FakeResponse> $responses = [])
  * @method static void createMessageUuidsUsing(?callable $factory)

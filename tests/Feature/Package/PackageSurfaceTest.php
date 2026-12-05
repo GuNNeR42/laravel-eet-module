@@ -25,9 +25,11 @@ use Gunner42\LaravelEetModule\Exceptions\InvalidConfiguration;
 use Gunner42\LaravelEetModule\Exceptions\InvalidEic;
 use Gunner42\LaravelEetModule\Exceptions\InvalidIdentifier;
 use Gunner42\LaravelEetModule\Exceptions\InvalidSaleData;
+use Gunner42\LaravelEetModule\Exceptions\NothingToResubmit;
 use Gunner42\LaravelEetModule\Exceptions\ReversalEnvironmentMismatch;
 use Gunner42\LaravelEetModule\Exceptions\ReversalTaxpayerMismatch;
 use Gunner42\LaravelEetModule\Exceptions\SaleNotReopenable;
+use Gunner42\LaravelEetModule\Exceptions\SaleNotWithdrawable;
 use Gunner42\LaravelEetModule\Facades\Eet;
 use Gunner42\LaravelEetModule\Jobs\ResubmitSale;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -52,13 +54,13 @@ function translatedEnums(): array
     ];
 }
 
-it('resolves the facade to the package manager singleton with the methods of the public contract [R19]', function (): void {
+it('resolves the facade to the package manager singleton with the methods of the public contract [R19, R116]', function (): void {
     expect(Eet::getFacadeRoot())->toBeInstanceOf(EetManager::class)
         ->and(app(EetManager::class))->toBe(app(EetManager::class));
 
     foreach ([
         'createTaxpayer', 'changeEnvironment', 'createRegistrationUnit', 'createCashRegister', 'importCertificate',
-        'supportsLegacyPkcs12', 'register', 'reverse', 'resubmit', 'verifyConnection', 'fake',
+        'supportsLegacyPkcs12', 'register', 'reverse', 'resubmit', 'withdraw', 'verifyConnection', 'fake',
         'createMessageUuidsUsing',
     ] as $method) {
         expect(method_exists(EetManager::class, $method))->toBeTrue("Missing Eet::{$method}()");
@@ -88,8 +90,8 @@ it('translates differently in Czech and English [R58]', function (): void {
     expect($czech)->not->toBe($english);
 });
 
-it('defines the enums with the documented backing values [R33, R58]', function (): void {
-    expect(array_map(fn (SaleStatus $case): string => $case->value, SaleStatus::cases()))->toBe(['pending', 'confirmed', 'verified', 'unconfirmed', 'rejected'])
+it('defines the enums with the documented backing values [R33, R58, R116]', function (): void {
+    expect(array_map(fn (SaleStatus $case): string => $case->value, SaleStatus::cases()))->toBe(['pending', 'confirmed', 'verified', 'unconfirmed', 'rejected', 'withdrawn'])
         ->and(array_map(fn (AttemptOutcome $case): string => $case->value, AttemptOutcome::cases()))->toBe([
             'confirmed', 'verified', 'rejected', 'temporary_error', 'ambiguous_error', 'timeout',
             'transport_error', 'invalid_response_signature', 'response_mismatch', 'certificate_unavailable',
@@ -103,7 +105,7 @@ it('defines the enums with the documented backing values [R33, R58]', function (
         ->and(array_map(fn (PreflightWarning $case): string => $case->value, PreflightWarning::cases()))->toBe(['sale_in_future', 'unusual_registration_unit_number', 'certificate_eic_mismatch']);
 });
 
-it('derives every package exception from EetException [R15]', function (string $class): void {
+it('derives every package exception from EetException [R15, R115, R116]', function (string $class): void {
     expect(is_subclass_of($class, EetException::class))->toBeTrue()
         ->and(is_subclass_of(EetException::class, RuntimeException::class))->toBeTrue();
 })->with([
@@ -111,7 +113,7 @@ it('derives every package exception from EetException [R15]', function (string $
     DuplicateTaxpayer::class, DuplicateRegistrationUnit::class, DuplicateCashRegister::class,
     DuplicateSequenceNumber::class, ActiveDatabaseTransaction::class, InvalidCertificate::class,
     CertificateTaxpayerMismatch::class, ReversalTaxpayerMismatch::class, ReversalEnvironmentMismatch::class,
-    SaleNotReopenable::class, InvalidConfiguration::class,
+    SaleNotReopenable::class, InvalidConfiguration::class, NothingToResubmit::class, SaleNotWithdrawable::class,
 ]);
 
 it('queues ResubmitSale with the sale id [R40]', function (): void {
@@ -121,10 +123,13 @@ it('queues ResubmitSale with the sale id [R40]', function (): void {
         ->and((new ReflectionClass(ResubmitSale::class))->getConstructor()?->getParameters()[0]->getType()?->__toString())->toBe('int');
 });
 
-it('registers the Artisan commands of the public contract [R18, R52, R53, R54, R55]', function (): void {
+it('registers the Artisan commands of the public contract [R18, R52, R53, R54, R55, R119]', function (): void {
     $commands = Artisan::all();
 
-    expect($commands)->toHaveKeys(['eet:certificate:import', 'eet:verify', 'eet:resubmit', 'eet:status', 'eet:prune'])
+    expect($commands)->toHaveKeys(['eet:certificate:import', 'eet:verify', 'eet:resubmit', 'eet:status', 'eet:prune', 'eet:withdraw'])
+        ->and($commands['eet:withdraw']->getDefinition()->hasArgument('sale'))->toBeTrue()
+        ->and($commands['eet:withdraw']->getDefinition()->getArgument('sale')->isRequired())->toBeTrue()
+        ->and($commands['eet:withdraw']->getDefinition()->hasOption('force'))->toBeTrue()
         ->and($commands['eet:resubmit']->getDefinition()->hasOption('sale'))->toBeTrue()
         ->and($commands['eet:resubmit']->getDefinition()->getOption('sale')->isArray())->toBeTrue()
         ->and($commands['eet:resubmit']->getDefinition()->hasOption('force'))->toBeTrue()
@@ -202,5 +207,16 @@ it('publishes the migrations of the eet_* tables and the cs and en translations 
             ->and(File::exists($langTarget.'/en/messages.php'))->toBeTrue();
     } finally {
         File::deleteDirectory($root);
+    }
+});
+
+it('documents withdrawing an unsent sale and NothingToResubmit in the README and the Boost skill [R120, R115]', function (): void {
+    foreach (['README.md', 'resources/boost/skills/laravel-eet-module-development/SKILL.md'] as $document) {
+        $contents = (string) file_get_contents(__DIR__.'/../../../'.$document);
+
+        expect($contents)->toContain('withdraw(')
+            ->and($contents)->toContain('eet:withdraw')
+            ->and($contents)->toContain('Withdrawn')
+            ->and($contents)->toContain('NothingToResubmit');
     }
 });

@@ -130,6 +130,28 @@ final class SaleFactory extends Factory
     }
 
     /**
+     * Unconfirmed with one CertificateUnavailable attempt, so isWithdrawable() (R117).
+     */
+    public function unsent(): self
+    {
+        return $this->state(['status' => SaleStatus::Unconfirmed])
+            ->afterCreating(static function (Sale $sale): void {
+                self::attempt($sale, AttemptOutcome::CertificateUnavailable);
+            });
+    }
+
+    /**
+     * Withdrawn with one CertificateUnavailable attempt (R116).
+     */
+    public function withdrawn(): self
+    {
+        return $this->state(['status' => SaleStatus::Withdrawn])
+            ->afterCreating(static function (Sale $sale): void {
+                self::attempt($sale, AttemptOutcome::CertificateUnavailable);
+            });
+    }
+
+    /**
      * @param  array<string, mixed>  $attributes
      */
     private static function attempt(Sale $sale, AttemptOutcome $outcome, array $attributes = []): SubmissionAttempt

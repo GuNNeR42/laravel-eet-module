@@ -20,6 +20,8 @@ enum SaleStatus: string
 
     case Rejected = 'rejected';
 
+    case Withdrawn = 'withdrawn';
+
     protected static function translationGroup(): string
     {
         return 'sale_statuses';
