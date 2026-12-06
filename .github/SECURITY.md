@@ -8,7 +8,7 @@ Only the latest major version receives security fixes.
 
 | Version | Supported |
 |---|---|
-| 1.x | ✅ |
+| 2.x | ✅ |
 
 ## Reporting a Vulnerability
 
